@@ -15,7 +15,22 @@
 #include "storage/disk_manager.h"
 #include "storage/page.h"
 
+/*
+索引最基本的意义：把根据某个字段查找记录的问题，转化为根据 key 快速找到 RID 的问题。
+B+ 树采用另一种组织方式：把有序目录分散存放到多个结点（Node）中，再用一棵树管理这些结点。
+B+ 树索引最重要的基本概念之一：索引负责定位记录，Record Manager 负责存储和读取记录。
+假设我们要查找 key = 40，先从根结点 P2 判断应该进入哪棵子树，然后读取相应的叶子结点，从中获得 RID。
+内部结点负责确定下一步访问的子树，叶子结点才负责检查目标 key 是否存在。此外，如果我们要插入 key=5，也需要先到达 P3，再插入并更新相应的导航 key。
+*/
+
+
+/**
+ * @brief left < right -> -1;
+ *  left > right -> 1; 
+ *  left = right -> 0
+ */
 int compare_index_key(const char* left, const char* right, ColType type, int column_length) {
+    // 任意是 nullptr 就 GG
     if (left == nullptr || right == nullptr || column_length <= 0) {
         throw InternalError("Invalid index comparison input");
     }
@@ -26,8 +41,12 @@ int compare_index_key(const char* left, const char* right, ColType type, int col
             }
             int left_value;
             int right_value;
+
+            // 可能因为本质 binary file, 所以必须将字节予以 interpret?
+            // 为什么不用 static_cast 之类的?
             memcpy(&left_value, left, sizeof(left_value));
             memcpy(&right_value, right, sizeof(right_value));
+            // l > r -> -1; l > r -> 1; else -> 0
             return (left_value < right_value) ? -1 : ((left_value > right_value) ? 1 : 0);
         }
         case TYPE_FLOAT: {
@@ -41,12 +60,17 @@ int compare_index_key(const char* left, const char* right, ColType type, int col
             return (left_value < right_value) ? -1 : ((left_value > right_value) ? 1 : 0);
         }
         case TYPE_STRING:
+
+            // 字典序比较
             return memcmp(left, right, column_length);
         default:
             throw InternalError("Unexpected data type");
     }
 }
 
+/**
+ * @brief l < r -> -1; l > r -> 1; l = r -> 0
+ */
 int compare_index_key(const char* left,
                       const char* right,
                       const std::vector<ColType>& column_types,
@@ -100,22 +124,86 @@ int BPlusTreeNode::lower_bound(const char* target) const {
     // Todo:
     // 查找当前节点中第一个大于等于target的key，并返回key的位置给上层
     // 提示: 可以采用多种查找方式，如顺序遍历、二分查找等；使用compare_index_key()函数进行比较
+    /*
+    for (int i = 0; i < get_size(); ++i) {
+        int cmp = compare_index_key(
+            get_key(i),
+            target,
+            file_header_->column_types_,
+            file_header_->column_lengths_
+        );
 
-    return -1;
+        if (cmp >= 0) {
+            return i;
+        }
+    }
+
+    return get_size();*/
+
+    int left = 0;
+    int right = get_size();
+
+    while (left != right) {
+        int mid = left + (right - left) / 2;
+        int cmp = compare_index_key(
+            get_key(mid),
+            target,
+            file_header_->column_types_,
+            file_header_->column_lengths_
+        );
+
+        if (cmp < 0) {
+            // goto right part
+            left = mid + 1;
+            // 这部分的重要性: 1. 范围必须有效缩减; 2. mid 确实没用
+        } else {
+            // complicated part: for getting the first one
+            // cannot just end here
+            right = mid;
+        }
+    }
+
+    return get_size();
 }
 
 /**
  * @brief 在当前node中查找第一个>target的key_idx
  *
- * @return key_idx，范围为[0,num_key]，如果返回的key_idx=num_key，则表示target大于等于最后一个key
- * @note 内部结点用它定位孩子时，返回 0 表示 target 比第一个 key 还小（只会出现在最左侧路径上）。
+ * @return key_idx，范围为[0,num_key]，如果返回的key_idx=num_key，
+ *         则表示target大于等于最后一个key
+ * @note 内部结点用它定位孩子时，返回 0 表示 target 比第一个 key 还小
+ *        （只会出现在最左侧路径上）。
  */
 int BPlusTreeNode::upper_bound(const char* target) const {
     // Todo:
     // 查找当前节点中第一个大于target的key，并返回key的位置给上层
     // 提示: 可以采用多种查找方式：顺序遍历、二分查找等；使用compare_index_key()函数进行比较
+    int left = 0;
+    int right = get_size();
+    /*
+    cmp < 0：key[mid] < target
+    cmp == 0：key[mid] == target
+    cmp > 0：key[mid] > target
+    */
+    while (left < right) {
+        int mid = left + (right - left) / 2;
 
-    return -1;
+        int cmp = compare_index_key(
+            get_key(mid),
+            target,
+            file_header_->column_types_,
+            file_header_->column_lengths_
+        );
+
+        if (cmp <= 0) {
+            // mid: <= target
+            left = mid + 1;
+        } else {
+            right = mid;
+        }
+    }
+
+    return left;
 }
 
 /**
@@ -123,7 +211,8 @@ int BPlusTreeNode::upper_bound(const char* target) const {
  * 值value作为传出参数，函数返回是否查找成功
  *
  * @param key 目标key
- * @param[out] value 传出参数，目标key对应的Rid
+ * @param[out] value 传出参数，目标key对应的Rid.
+ * 其实现方式是: *value = get_rid(pos);
  * @return 目标key是否存在
  */
 bool BPlusTreeNode::leaf_lookup(const char* key, Rid** value) {
@@ -133,6 +222,20 @@ bool BPlusTreeNode::leaf_lookup(const char* key, Rid** value) {
     // 3. 如果存在，获取key对应的Rid，并赋值给传出参数value
     // 提示：可以调用lower_bound()和get_rid()函数。
 
+    int pos = lower_bound(key);
+
+    if (pos < get_size() &&
+        compare_index_key(
+            get_key(pos),
+            key,
+            file_header_->column_types_,
+            file_header_->column_lengths_
+        ) == 0) {
+        
+        *value = get_rid(pos);
+
+        return true;
+    }
     return false;
 }
 
@@ -147,7 +250,17 @@ page_id_t BPlusTreeNode::internal_lookup(const char* key) {
     // 2. 获取该孩子节点（子树）所在页面的编号
     // 3. 返回页面编号
 
-    return -1;
+    /*
+    target	upper_bound	child_idx	孩子
+    5	    0	        0	        P3
+    30	    2	        1	        P4
+    40	    2	        1	        P4
+    60	    3	        2	        P5
+    */
+    int pos = upper_bound(key);
+    int child_idx = (pos == 0)? pos: pos - 1;
+
+    return value_at(child_idx);
 }
 
 /**
@@ -171,6 +284,45 @@ void BPlusTreeNode::insert_pairs(int pos, const char* key, const Rid* rid, int n
     // 2. 通过key获取n个连续键值对的key值，并把n个key值插入到pos位置
     // 3. 通过rid获取n个连续键值对的rid值，并把n个rid值插入到pos位置
     // 4. 更新当前节点的键数量
+    int old_size = get_size();
+
+    // pos, n, size valid?
+    if (pos < 0 || pos > old_size || n < 0 || n > get_max_size() - old_size) {
+        throw InternalError("Pos or size invalid");
+    }
+    if (n == 0) {
+        return;
+    }
+    if (key == nullptr || rid == nullptr) {
+        throw InternalError("null insert_pairs input");
+    }
+
+    int key_len = file_header_->key_length_;
+    int should_move_cnt = old_size - pos;
+
+    std::memmove(get_key(pos + n),
+                 get_key(pos),
+                 should_move_cnt * key_len);
+    std::memmove(get_rid(pos + n),
+                 get_rid(pos),
+                 should_move_cnt * sizeof(Rid));
+    std::memcpy(get_key(pos),
+                key,
+                n * key_len);
+    std::memcpy(get_rid(pos),
+                rid,
+                n * sizeof(Rid));
+
+    /* std::memmove(keys_ + pos * file_header_->key_length_,
+                 keys_ + (pos + n) * file_header_->key_length_,
+                 n * file_header_->key_length_);
+    // rid 数组不是 bytes, 所以不用去指定 length
+    std::memmove(rids_+ pos,
+                 rids_ + pos + n,
+                 n * sizeof(rid)); */
+    set_size(old_size + n);
+
+    
 }
 
 /**
@@ -187,7 +339,34 @@ int BPlusTreeNode::insert(const char* key, const Rid& value) {
     // 2. 插入键值对并保持有序；相同 key 可以并存（插在已有相同 key 的后面）
     // 3. 返回完成插入操作之后的键值对数量
 
-    return -1;
+    if (key == nullptr) {
+        throw InternalError("invalid key");
+    }
+    /*
+    int current_size = get_size();
+    // 是否需要给 size==0 单独来一个 corner case？
+    if (current_size == 0) {
+
+    }
+
+    for (int i = 0; i < current_size; ++i) {
+        int cmp = compare_index_key(
+            get_key(i),
+            key,
+            file_header_->column_types_,
+            file_header_->column_lengths_
+        );
+        // 是啊，因为 key 的类型不一样，所以应当引入后面这两个标准
+        if (cmp < 0) {
+            // element at i <= this ready-to-insert key
+            // 不取等, 因为上面说了, 是插在后面
+            insert_pairs(i, key, &value, 1);
+        }
+    }*/
+    int pos = upper_bound(key);
+    // 这个函数属实好用啊.
+    insert_pairs(pos, key, &value, 1);
+    return get_size();
 }
 
 /**
@@ -200,6 +379,24 @@ void BPlusTreeNode::erase_pair(int pos) {
     // 1. 删除该位置的key
     // 2. 删除该位置的rid
     // 3. 更新结点的键值对数量
+
+    int curr_size = get_size();
+    // 注意是等于, 不像插入那样留一个给分裂, 这里没有就是没有
+    if (pos < 0 || pos >= curr_size) {
+        throw InternalError("invalid position for erasing");
+    }
+    int should_move_cnt = curr_size - pos - 1;
+    // 一个问题是, 如果 pos 是最后一个, 这个 pointer 可以移动覆盖吗?
+    // 也许逻辑删除就够了.
+    std::memmove(get_key(pos), 
+                 get_key(pos + 1), 
+                 should_move_cnt * file_header_->key_length_
+                );
+    std::memmove(get_rid(pos),
+                 get_rid(pos + 1),
+                 should_move_cnt * sizeof(Rid));
+    // 本来用的 curr_size-- 属于是糖了
+    set_size(curr_size - 1);
 }
 
 /**
@@ -214,7 +411,23 @@ int BPlusTreeNode::remove(const char* key, const Rid& rid) {
     // 2. 如果存在则删除该键值对
     // 3. 返回完成删除操作后的键值对数量
 
-    return -1;
+    if (key == nullptr) {
+        throw InternalError("invalid key");
+    }
+    int candidate_pos = lower_bound(key);
+    int candidate_ceil = upper_bound(key);
+
+    for (int pos = candidate_pos; pos < candidate_ceil; pos++) {
+        // 可能有多个吗? 如果有的话, 或许可以合并为一批来作为性能优化.
+        if (*get_rid(pos) == rid) {
+            erase_pair(pos);
+            // size - 1 已经由 erase 来做了.
+            break;
+        }
+    }
+
+    return get_size();
+
 }
 
 BPlusTree::BPlusTree(DiskManager* disk_manager, BufferPoolManager* buffer_pool_manager, int file_descriptor)
@@ -245,7 +458,7 @@ BPlusTree::BPlusTree(DiskManager* disk_manager, BufferPoolManager* buffer_pool_m
 /**
  * @brief 用于查找指定键所在的叶子结点
  * @param key 要查找的目标key值
- * @param operation 查找到目标键值对后要进行的操作类型
+ * @param operation 查找到目标键值对后要进行的操作类型, 包括 { Find, Insert, Delete }
  * @param transaction 事务参数，如果不需要则默认传入nullptr
  * @param find_first 是否从叶子链表的最左端开始查找
  * @return 目标叶子结点（IndexNode 离开作用域即 unpin）以及根结点是否加锁
@@ -259,7 +472,26 @@ std::pair<IndexNode, bool> BPlusTree::find_leaf_page(const char* key,
     // 2. 从根节点开始不断向下查找目标key
     // 3. 找到包含该key值的叶子结点停止查找，并返回叶子节点
 
-    return {IndexNode{}, false};
+    if (is_empty()) {
+        return {IndexNode{}, false};
+    }
+
+    IndexNode node = fetch_node(file_header_->root_page_);
+    if (!find_first) {
+        while (node.valid() && !node->is_leaf_page()) {
+            page_id_t child_page = node->internal_lookup(key);
+
+            node = fetch_node(child_page);
+        }
+    } else {
+        // seek from the beginning of leaves
+        while (node.valid() && !node->is_leaf_page()) {
+            page_id_t child_page = node->value_at(0);
+            node = fetch_node(child_page);
+        }
+    }
+    return {std::move(node), false};
+                                                
 }
 
 /**
@@ -270,15 +502,94 @@ std::pair<IndexNode, bool> BPlusTree::find_leaf_page(const char* key,
  * @param transaction 事务指针
  * @return bool 返回目标键值对是否存在
  * @note 非唯一索引中，同一 key 的记录可能因分裂分布在多个相邻叶子里。
+ *  std::vector<Rid> rids; \n
+    for (auto key : keys) { \n
+        if (!is_mine(key)) continue;
+        rids.clear();
+        index_key = (const char*)&key;
+        tree->get_value(index_key, &rids, transaction);
+    P3: [(5,r1), (7,r2)]
+            ↓
+    P4: [(7,r3), (7,r4)]
+            ↓
+    P5: [(9,r5)]
  */
 bool BPlusTree::get_value(const char* key, std::vector<Rid>* result, Transaction* transaction) {
     // Todo:
     // 1. 获取目标 key 所在的叶子结点
     // 2. 找到该 key 的全部记录（非唯一索引可能有多条），把 rid 放入 result
     // 思考：同一 key 的记录跨越多个叶子时，第 1 步找到的叶子是否一定包含第一条？
-    // 提示：IndexNode 离开作用域即 unpin。
+    // 提示：IndexNode 离开作用域即 unpin。这里的作用域是什么?
 
-    return false;
+    auto [leaf, root_locked] = find_leaf_page(key, IndexOperation::Find, transaction, false);
+
+    if (!leaf.valid()) {
+        return false;
+    }
+
+    // 向左回溯
+    while (true) {
+        page_id_t prev_page = leaf->get_prev_leaf();
+        if (prev_page == INDEX_LEAF_HEADER_PAGE) {
+            break;
+        }
+
+        IndexNode prev_leaf = fetch_node(prev_page);
+
+        if (!prev_leaf.valid()) {
+            throw InternalError("failed to fetch previous leaf");
+        }
+
+        int size = prev_leaf->get_size();
+
+        if (size == 0) {
+            // no need to analyze this
+            break;
+        }
+        int cmp = compare_index_key(
+            prev_leaf->get_key(size - 1), // check the last one to see whether necessary
+            key,
+            file_header_->column_types_,
+            file_header_->column_lengths_
+        );
+
+        if (cmp != 0) {
+            // 只有相等才需要进一步考虑, 不可能大于.
+            break;
+        }
+        // 对应上 fetch node 带来的锁定.
+        // 其他操作会出问题
+        leaf = std::move(prev_leaf);
+    }
+
+    // 考虑跨越叶子的操作
+    // 这里的 result 保障为空数组吗? 使用什么 vector 操作比较合适?
+    // 从对于这个函数的 reference 来看, rids 似乎都是直接声明一个空数组.
+    while (true) {
+        int start = leaf->lower_bound(key);
+        int end = leaf->upper_bound(key);
+
+        for (int i = start; i < end; i++) {
+            result->push_back(*leaf->get_rid(i));
+        }
+        if (end < leaf->get_size()) {
+            break;
+        }
+        page_id_t next_page = leaf->get_next_leaf();
+        if (next_page == INDEX_LEAF_HEADER_PAGE) {
+            // ? 为什么冠以 HEADER_PAGE 之名
+            break;
+        }
+        IndexNode next_leaf = fetch_node(next_page);
+        if (!next_leaf.valid()) {
+            throw InternalError("failed to fetch next leaft");
+        }
+        // 尚未终止? 那就去下一个叶子.
+        leaf = std::move(next_leaf);
+    }
+
+
+    return !result->empty();
 }
 
 /**
@@ -522,10 +833,19 @@ IndexPosition BPlusTree::leaf_end() const {
  *
  * @return IndexPosition
  */
-IndexPosition BPlusTree::leaf_begin() const { return {.page_no = file_header_->first_leaf_, .slot_no = 0}; }
+IndexPosition BPlusTree::leaf_begin() const { 
+    return {.page_no = file_header_->first_leaf_, .slot_no = 0}; 
+}
 
+/**
+ * 基于给定的页号和文件描述符, 返回 IndexNode
+ * 具体返回, 则是 file_header_ 的提交指针, 以及 PageGuard move 后的一个原始 guard
+ */
 IndexNode BPlusTree::fetch_node(page_id_t page_no) const {
-    PageGuard guard = buffer_pool_manager_->fetch_page_guard(PageId{.fd = file_descriptor_, .page_no = page_no});
+    PageGuard guard = 
+        buffer_pool_manager_->fetch_page_guard(
+            PageId{.fd = file_descriptor_, .page_no = page_no}
+        );
     return {file_header_.get(), std::move(guard)};
 }
 

@@ -34,6 +34,7 @@ enum class IndexOperation { Find, Insert, Delete };
 /** @brief 按字段类型比较两个定长索引键。 */
 int compare_index_key(const char* left, const char* right, ColType type, int column_length);
 
+// 复合索引键：比如 CREATE INDEX idx ON student(department, age);
 /** @brief 按列顺序比较两个复合索引键。 */
 int compare_index_key(const char* left,
                       const char* right,
@@ -101,7 +102,9 @@ public:
         return keys_ + static_cast<std::ptrdiff_t>(key_idx) * file_header_->key_length_;
     }
 
-    Rid* get_rid(int rid_idx) const { return &rids_[rid_idx]; }
+    Rid* get_rid(int rid_idx) const { 
+        return &rids_[rid_idx]; 
+    }
 
     void set_key(int key_idx, const char* key) {
         memcpy(keys_ + static_cast<std::ptrdiff_t>(key_idx) * file_header_->key_length_, key,
@@ -151,16 +154,22 @@ public:
 class IndexNode {
 public:
     IndexNode() noexcept = default;
-    IndexNode(const IndexFileHeader* file_header, PageGuard guard) : guard_(std::move(guard)) {
+    IndexNode(const IndexFileHeader* file_header,
+              PageGuard guard) : guard_(std::move(guard)) {
         if (guard_) {
             view_ = BPlusTreeNode(file_header, guard_.get());
         }
     }
 
-    IndexNode(IndexNode&& other) noexcept : guard_(std::move(other.guard_)), view_(other.view_) {
+    IndexNode(IndexNode&& other) noexcept : 
+        guard_(std::move(other.guard_)), view_(other.view_) 
+    {
         other.view_ = BPlusTreeNode();
     }
 
+    /**
+     * 使用等号:
+     */
     IndexNode& operator=(IndexNode&& other) noexcept {
         if (this != &other) {
             guard_ = std::move(other.guard_);
