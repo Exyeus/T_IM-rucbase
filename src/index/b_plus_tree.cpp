@@ -163,7 +163,7 @@ int BPlusTreeNode::lower_bound(const char* target) const {
         }
     }
 
-    return get_size();
+    return left;
 }
 
 /**
@@ -515,6 +515,7 @@ std::pair<IndexNode, bool> BPlusTree::find_leaf_page(const char* key,
     P5: [(9,r5)]
  */
 bool BPlusTree::get_value(const char* key, std::vector<Rid>* result, Transaction* transaction) {
+    std::lock_guard<std::mutex> tree_lock(root_latch_); // 并发：整棵树的粗粒度互斥
     // Todo:
     // 1. 获取目标 key 所在的叶子结点
     // 2. 找到该 key 的全部记录（非唯一索引可能有多条），把 rid 放入 result
@@ -780,11 +781,20 @@ page_id_t BPlusTree::insert_entry(const char* key, const Rid& value, Transaction
         throw InternalError("invalid key");
     }
 
+    std::lock_guard<std::mutex> tree_lock(root_latch_); // 并发：覆盖唯一性检查和后续插入
+
     // 1. UNIQUE 索引：插入前检查 key 是否已经存在
     // 避免拒绝重复键时留下任何树结构修改
-    if (is_unique()) {
-        std::vector<Rid> existing;
-        if (get_value(key, &existing, transaction)) {
+    if (is_unique() && !is_empty()) {
+        // 已持有 tree_lock，不能再调用会获取同一把锁的 get_value()
+        auto [candidate, root_locked] = find_leaf_page(
+            key, IndexOperation::Find, transaction
+        );
+        if (!candidate.valid()) {
+            throw InternalError("failed to find unique index leaf");
+        }
+        Rid* existing = nullptr;
+        if (candidate->leaf_lookup(key, &existing)) {
             throw DuplicateKeyError();
         }
     }
@@ -929,6 +939,7 @@ bool BPlusTree::delete_entry(const char* key, const Rid& rid, Transaction* trans
     if (key == nullptr) {
         throw InternalError("invalid key");
     }
+    std::lock_guard<std::mutex> tree_lock(root_latch_); // 并发：删除与读写互斥
 
     // 1. 找到可能包含目标 key 的叶子
     auto find_result = find_leaf_page(
@@ -1413,7 +1424,54 @@ IndexPosition BPlusTree::lower_bound(const char* key) {
     // 2. 按上面的位置规范调整返回值
     // 思考：非唯一索引中，“第一个 >= key”的索引项可能在哪个叶子里？
 
-    return IndexPosition{.page_no = INDEX_NO_PAGE, .slot_no = -1};
+    if (key == nullptr) {
+        throw InternalError("invalid key");
+    }
+    if (is_empty()) {
+        return leaf_end();
+    }
+
+    auto [leaf, root_locked] = find_leaf_page(
+        key, IndexOperation::Find, nullptr
+    );
+    if (!leaf.valid()) {
+        throw InternalError("failed to find lower bound leaf");
+    }
+
+    // 前一个叶子可能仍然保存着相同 key；退回到第一个 >= key 的叶子
+    while (leaf->get_prev_leaf() != INDEX_LEAF_HEADER_PAGE) {
+        IndexNode prev = fetch_node(leaf->get_prev_leaf());
+        if (!prev.valid()) {
+            throw InternalError("failed to fetch previous leaf");
+        }
+        if (prev->get_size() == 0) {
+            break;
+        }
+        int cmp = compare_index_key(
+            prev->get_key(prev->get_size() - 1), key,
+            file_header_->column_types_, file_header_->column_lengths_
+        );
+        if (cmp < 0) {
+            break;
+        }
+        leaf = std::move(prev);
+    }
+
+    // 页内找不到则顺着叶子链表向右，返回规范化后的扫描位置
+    while (true) {
+        int pos = leaf->lower_bound(key);
+        if (pos < leaf->get_size()) {
+            return {.page_no = leaf->get_page_no(), .slot_no = pos};
+        }
+        page_id_t next_page = leaf->get_next_leaf();
+        if (next_page == INDEX_LEAF_HEADER_PAGE) {
+            return leaf_end();
+        }
+        leaf = fetch_node(next_page);
+        if (!leaf.valid()) {
+            throw InternalError("failed to fetch next leaf");
+        }
+    }
 }
 
 /**
@@ -1428,7 +1486,54 @@ IndexPosition BPlusTree::upper_bound(const char* key) {
     // 1. 找到可能包含目标 key 的叶子，并在叶子内定位
     // 2. 按 lower_bound() 的位置规范调整返回值
 
-    return IndexPosition{.page_no = INDEX_NO_PAGE, .slot_no = -1};
+    if (key == nullptr) {
+        throw InternalError("invalid key");
+    }
+    if (is_empty()) {
+        return leaf_end();
+    }
+
+    auto [leaf, root_locked] = find_leaf_page(
+        key, IndexOperation::Find, nullptr
+    );
+    if (!leaf.valid()) {
+        throw InternalError("failed to find upper bound leaf");
+    }
+
+    // 如果前一叶子的最大 key 仍 > target，先向左回溯
+    while (leaf->get_prev_leaf() != INDEX_LEAF_HEADER_PAGE) {
+        IndexNode prev = fetch_node(leaf->get_prev_leaf());
+        if (!prev.valid()) {
+            throw InternalError("failed to fetch previous leaf");
+        }
+        if (prev->get_size() == 0) {
+            break;
+        }
+        int cmp = compare_index_key(
+            prev->get_key(prev->get_size() - 1), key,
+            file_header_->column_types_, file_header_->column_lengths_
+        );
+        if (cmp <= 0) {
+            break;
+        }
+        leaf = std::move(prev);
+    }
+
+    // 页内找不到则顺着叶子链表向右，直到第一个 > key 的位置
+    while (true) {
+        int pos = leaf->upper_bound(key);
+        if (pos < leaf->get_size()) {
+            return {.page_no = leaf->get_page_no(), .slot_no = pos};
+        }
+        page_id_t next_page = leaf->get_next_leaf();
+        if (next_page == INDEX_LEAF_HEADER_PAGE) {
+            return leaf_end();
+        }
+        leaf = fetch_node(next_page);
+        if (!leaf.valid()) {
+            throw InternalError("failed to fetch next leaf");
+        }
+    }
 }
 
 /**
