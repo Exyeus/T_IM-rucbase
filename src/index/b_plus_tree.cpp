@@ -460,7 +460,7 @@ BPlusTree::BPlusTree(DiskManager* disk_manager, BufferPoolManager* buffer_pool_m
  * @param key 要查找的目标key值
  * @param operation 查找到目标键值对后要进行的操作类型, 包括 { Find, Insert, Delete }
  * @param transaction 事务参数，如果不需要则默认传入nullptr
- * @param find_first 是否从叶子链表的最左端开始查找
+ * @param find_first 是否从叶子链表的最左端开始查找. 這個後續会比较有用, 用于删除的时候找准
  * @return 目标叶子结点（IndexNode 离开作用域即 unpin）以及根结点是否加锁
  */
 std::pair<IndexNode, bool> BPlusTree::find_leaf_page(const char* key,
@@ -600,13 +600,66 @@ bool BPlusTree::get_value(const char* key, std::vector<Rid>* result, Transaction
  */
 IndexNode BPlusTree::split(IndexNode& node) {
     // Todo:
-    // 1. 将原结点的键值对平均分配，右半部分分裂为新的右兄弟结点
-    //    需要初始化新节点的page_hdr内容
+    // 1. 将原结点的键值对平均分配，右半部分分裂为新的右兄弟结点 ok
+    //    需要初始化新节点的page_hdr内容 ok
     // 2. 如果新的右兄弟结点是叶子结点，更新新旧节点的prev_leaf和next_leaf指针
-    //    为新节点分配键值对，更新旧节点的键值对数记录
-    // 3. 如果新的右兄弟结点不是叶子结点，更新该结点的所有孩子结点的父节点信息(使用BPlusTree::update_child_parent())
+    //    为新节点分配键值对，更新旧节点的键值对数记录 ok
+    // 3. 如果新的右兄弟结点不是叶子结点，
+    //    更新该结点的所有孩子结点的父节点信息(使用BPlusTree::update_child_parent())
 
-    return {};
+    int total_size = node->get_size();
+    int left_cnt = total_size / 2;
+    int right_cnt = total_size - left_cnt;
+
+    IndexNode rs_new_node = create_node();
+    if (!rs_new_node.valid()) {
+        throw InternalError("failed to create split node");
+    }
+
+    // 构造函数里面, 需要传入 file_header_, 不过有一个封装可以复用.
+    rs_new_node->page_header_->next_free_page = INDEX_NO_PAGE;
+    rs_new_node->set_parent_page_no(node->get_parent_page_no());
+    rs_new_node->set_size(0);
+
+    rs_new_node->insert_pairs(0, 
+                              node->get_key(left_cnt), 
+                              node->get_rid(left_cnt), 
+                              right_cnt
+                            );
+    node->set_size(left_cnt);
+    // buffer_pool_manager_->mark_dirty(node->page_);
+    node.mark_dirty(); // 为什么不用 ->
+    rs_new_node.mark_dirty();
+    rs_new_node->page_header_->is_leaf = node->is_leaf_page();
+
+    if (node->is_leaf_page()) {
+        page_id_t next_leaf = node->get_next_leaf();
+        
+        if (next_leaf == INDEX_LEAF_HEADER_PAGE) {
+            file_header_->last_leaf_ = rs_new_node->get_page_no();
+        }
+        IndexNode next_leaf_node = fetch_node(next_leaf);
+        
+        if (!next_leaf_node.valid()) {
+            throw InternalError("failed to fetch next leaf during split");
+        }
+        node->set_next_leaf(rs_new_node->get_page_no());
+        rs_new_node->set_next_leaf(next_leaf);
+        next_leaf_node->set_prev_leaf(rs_new_node->get_page_no());
+        rs_new_node->set_prev_leaf(node->get_page_no());
+        
+        next_leaf_node.mark_dirty();
+    } else {
+        int start = 0;
+        int end = rs_new_node->get_size();
+
+        for (int i = start; i < end; i++) {
+            // 逐个到 rid 里面去更新.
+            update_child_parent(rs_new_node, i);
+        }
+    }
+
+    return rs_new_node;
 }
 
 /**
@@ -634,6 +687,76 @@ void BPlusTree::insert_into_parent(IndexNode& old_node,
     // 3. 获取key对应的rid，并将(key, rid)插入到父亲结点
     // 4. 如果父亲结点仍需要继续分裂，则进行递归插入
     // 提示：不要手动 unpin；IndexNode 析构会释放 pin。
+    if (key == nullptr) {
+        throw InternalError("invalid key");
+    }
+
+    // 原来节点是否为根节点?
+    if (old_node->is_root_page()) {
+        // create & insert
+        IndexNode new_root = create_node();
+
+        if (!new_root.valid()) { // 修改：检查新根页面是否分配成功
+            throw InternalError("failed to create new root");
+        }
+
+        // 更新新根节点的信息
+        new_root->page_header_->key_count = 0;
+        new_root->page_header_->parent_page = INDEX_NO_PAGE;
+        new_root->page_header_->is_leaf = false; // 修改：在插入前明确初始化为内部结点
+        new_root->page_header_->next_free_page = INDEX_NO_PAGE; // 修改：初始化页面元数据
+        new_root->page_header_->previous_leaf_page = INDEX_NO_PAGE; // 修改：内部结点无叶子前驱
+        new_root->page_header_->next_leaf_page = INDEX_NO_PAGE; // 修改：内部结点无叶子后继
+
+        new_root->insert(
+            old_node->get_key(0),
+            {old_node->get_page_no(), -1}
+        );
+        new_root->insert(
+            new_node->get_key(0),
+            {new_node->get_page_no(), -1}
+        );
+
+        old_node->set_parent_page_no(new_root->get_page_no());
+        new_node->set_parent_page_no(new_root->get_page_no());
+
+        file_header_->root_page_ = new_root->get_page_no(); // 修改：新根初始化完成后再更新根页号
+        new_root.mark_dirty();
+
+        // old_node / new_node 已在 split() 中标记 Dirty
+        return; // 修改：根分裂完成，递归到此结束
+    }
+
+    // 修改：只有 old_node 不是根时才读取其父结点
+    IndexNode parent = fetch_node(old_node->get_parent_page_no());
+
+    if (!parent.valid()) { // 修改：检查父结点获取是否成功
+        throw InternalError("failed to fetch parent node");
+    }
+
+    // check size
+    // first insert, then check this size
+    int old_pos = parent->find_child(&old_node.node());
+
+    parent->insert_pair(
+        old_pos + 1,
+        key, // 修改：使用参数中的新结点导航 key
+        {new_node->get_page_no(), -1}
+    );
+
+    parent.mark_dirty(); // 修改：已有父结点的键值对被更新
+
+    // parent 的 count, size 应当已然通过这个调用更新
+    if (parent->get_size() == parent->get_max_size()) {
+        IndexNode new_parent_right_node = split(parent);
+
+        insert_into_parent(
+            parent,
+            new_parent_right_node->get_key(0),
+            new_parent_right_node,
+            transaction
+        );
+    }
 }
 
 /**
@@ -653,7 +776,140 @@ page_id_t BPlusTree::insert_entry(const char* key, const Rid& value, Transaction
     // 4. 如果结点已满，分裂结点，并把新结点的相关信息插入父节点
     // 提示：IndexNode 离开作用域即 unpin；若当前叶子是最右叶子，更新 file_header_->last_leaf_。
 
-    return -1;
+    if (key == nullptr) {
+        throw InternalError("invalid key");
+    }
+
+    // 1. UNIQUE 索引：插入前检查 key 是否已经存在
+    // 避免拒绝重复键时留下任何树结构修改
+    if (is_unique()) {
+        std::vector<Rid> existing;
+        if (get_value(key, &existing, transaction)) {
+            throw DuplicateKeyError();
+        }
+    }
+
+    // 2. 处理删除最后一条记录后的空树状态
+    if (is_empty()) {
+        IndexNode root = create_node();
+        if (!root.valid()) {
+            throw InternalError("failed to create root");
+        }
+
+        root->page_header_->is_leaf = true;
+        root->page_header_->next_free_page = INDEX_NO_PAGE;
+        root->set_parent_page_no(INDEX_NO_PAGE);
+        root->set_size(0);
+        root->set_prev_leaf(INDEX_LEAF_HEADER_PAGE);
+        root->set_next_leaf(INDEX_LEAF_HEADER_PAGE);
+
+        root->insert(key, value);
+        root.mark_dirty();
+
+        // 重新连接叶子链表哨兵
+        IndexNode sentinel = fetch_node(INDEX_LEAF_HEADER_PAGE);
+        if (!sentinel.valid()) {
+            throw InternalError("failed to fetch leaf sentinel");
+        }
+
+        sentinel->set_next_leaf(root->get_page_no());
+        sentinel->set_prev_leaf(root->get_page_no());
+        sentinel.mark_dirty();
+
+        set_root_page(root->get_page_no());
+        file_header_->first_leaf_ = root->get_page_no();
+        file_header_->last_leaf_ = root->get_page_no();
+
+        return root->get_page_no();
+    }
+
+    // 3. 从根结点找到插入位置所在的叶子
+    auto [leaf, root_locked] = find_leaf_page(
+        key,
+        IndexOperation::Insert,
+        transaction
+    );
+
+    if (!leaf.valid()) {
+        throw InternalError("failed to find insertion leaf");
+    }
+
+    // 4. 普通索引允许重复 key
+    // 沿叶子链表向右，找到相同 key 的 最右 插入位置
+    if (!is_unique()) {
+        while (true) {
+            page_id_t next_page = leaf->get_next_leaf();
+
+            if (next_page == INDEX_LEAF_HEADER_PAGE) {
+                break;
+            }
+
+            IndexNode next_leaf = fetch_node(next_page);
+            if (!next_leaf.valid()) {
+                throw InternalError("failed to fetch next leaf");
+            }
+
+            if (next_leaf->get_size() == 0) {
+                throw InternalError("unexpected empty leaf");
+            }
+
+            int cmp = compare_index_key(
+                next_leaf->get_key(0),
+                key,
+                file_header_->column_types_,
+                file_header_->column_lengths_
+            );
+
+            // 下一个叶子的最小 key 已经大于目标
+            if (cmp > 0) {
+                break;
+            }
+
+            leaf = std::move(next_leaf);
+        }
+    }
+
+    // 5. 在叶子内部找到有序插入位置
+    // upper_bound 保证重复 key 插入在已有相同 key 后面
+    int insert_pos = leaf->upper_bound(key);
+
+    leaf->insert_pair(insert_pos, key, value);
+    leaf.mark_dirty();
+
+    // 6. 如果插入改变了叶子的最小 key，
+    // 需要同步更新祖先结点的导航 key
+    if (insert_pos == 0) {
+        update_ancestor_keys(leaf);
+    }
+
+    page_id_t inserted_page = leaf->get_page_no();
+
+    // 7. 结点达到临时最大容量，需要进行分裂
+    if (leaf->get_size() == leaf->get_max_size()) {
+        int left_count = leaf->get_size() / 2;
+
+        IndexNode right_node = split(leaf);
+        if (!right_node.valid()) {
+            throw InternalError("failed to split leaf");
+        }
+
+        // 判断新插入的索引项最终位于左结点还是右结点
+        // 这个一开始没考虑到
+        if (insert_pos >= left_count) {
+            inserted_page = right_node->get_page_no();
+        }
+
+        // 将新右结点的导航项插入父结点
+        insert_into_parent(
+            leaf,
+            right_node->get_key(0),
+            right_node,
+            transaction
+        );
+    }
+
+    return inserted_page;
+
 }
 
 /**
@@ -666,11 +922,132 @@ page_id_t BPlusTree::insert_entry(const char* key, const Rid& value, Transaction
 bool BPlusTree::delete_entry(const char* key, const Rid& rid, Transaction* transaction) {
     // Todo:
     // 1. 获取 (key, rid) 所在的叶子结点；与 get_value 一样，它可能不在第一次找到的叶子里
+    // 可能在左边
     // 2. 只删除这一条键值对（同一 key 的其他记录保留）
     // 3. 如果删除成功需要调用 coalesce_or_redistribute 处理合并或重分配
 
+    if (key == nullptr) {
+        throw InternalError("invalid key");
+    }
+
+    // 1. 找到可能包含目标 key 的叶子
+    auto find_result = find_leaf_page(
+        key, IndexOperation::Delete, transaction
+    );
+    IndexNode leaf = std::move(find_result.first);
+
+    if (!leaf.valid()) {
+        return false;
+    }
+
+    // 2. 向左回溯，定位重复 key 的最左侧叶子
+    while (true) {
+        page_id_t prev_page = leaf->get_prev_leaf();
+
+        if (prev_page == INDEX_LEAF_HEADER_PAGE) {
+            break;
+        }
+
+        IndexNode prev_leaf = fetch_node(prev_page);
+        if (!prev_leaf.valid()) {
+            throw InternalError("failed to fetch previous leaf");
+        }
+
+        int size = prev_leaf->get_size();
+        if (size == 0) {
+            break;
+        }
+
+        int cmp = compare_index_key(
+            prev_leaf->get_key(size - 1),
+            key,
+            file_header_->column_types_,
+            file_header_->column_lengths_
+        );
+
+        if (cmp != 0) {
+            break;
+        }
+
+        leaf = std::move(prev_leaf);
+    }
+
+    // 遍历所有可能包含目标 key 的叶子
+    while (true) {
+        int start = leaf->lower_bound(key);
+        int end = leaf->upper_bound(key);
+        // 经典 lower/upper_bound 寻找, 确定上下界
+
+        for (int pos = start; pos < end; ++pos) {
+
+            // key 已匹配，现在精确匹配 RID
+            if (*leaf->get_rid(pos) != rid) {
+                continue;
+            }
+
+            bool first_key_deleted = (pos == 0);
+
+            // 4. 删除指定 (key, RID)
+            leaf->remove(key, rid);
+            leaf.mark_dirty();
+
+            // 5. 如果最小 key 改变，更新祖先导航项
+            // 空结点需要交给下溢处理逻辑
+            if (first_key_deleted && leaf->get_size() > 0) {
+                update_ancestor_keys(leaf);
+            }
+
+            // 6. 检查容量并修复树结构
+            // 根结点需要单独处理空树等特殊情况
+            if (leaf->is_root_page() ||
+                leaf->get_size() < leaf->get_min_size()) {
+
+                coalesce_or_redistribute(leaf, transaction);
+            }
+
+            return true;
+        }
+
+        // 当前叶子已经出现更大的 key
+        // 后续叶子不会再包含目标
+        if (end < leaf->get_size()) {
+            return false;
+        }
+
+        page_id_t next_page = leaf->get_next_leaf();
+
+        if (next_page == INDEX_LEAF_HEADER_PAGE) {
+            break;
+        }
+
+        IndexNode next_leaf = fetch_node(next_page);
+        if (!next_leaf.valid()) {
+            throw InternalError("failed to fetch next leaf");
+        }
+        if (next_leaf->get_size() == 0) {
+            throw InternalError("unexpected empty leaf");
+        }
+
+        // 下一叶子的最小 key 已经超过目标
+        int cmp = compare_index_key(
+            next_leaf->get_key(0),
+            key,
+            file_header_->column_types_,
+            file_header_->column_lengths_
+        );
+
+        if (cmp > 0) {
+            break;
+        }
+
+        leaf = std::move(next_leaf);
+    }
+
+    // 没找到完全匹配的 (key, RID)
     return false;
 }
+
+// 发现决定由谁来设置 mark_dirty, 是一种 API 设计的好问题.
 
 /**
  * @brief 用于处理合并和重分配的逻辑，用于删除键值对后调用
@@ -694,7 +1071,66 @@ bool BPlusTree::coalesce_or_redistribute(IndexNode& node, Transaction* transacti
     // NodeMinSize*2)，则只需要重新分配键值对（调用Redistribute函数）
     // 5. 如果不满足上述条件，则需要合并两个结点，将右边的结点合并到左边的结点（调用Coalesce函数）
 
-    return false;
+    if (!node.valid()) {
+        throw InternalError("invalid node for redistribution");
+    }
+
+    if (node->is_root_page()) {
+        return adjust_root(node);
+    }
+
+    // 容量仍然合法，无需修复
+    if (node->get_size() >= node->get_min_size()) {
+        return false;
+    }
+
+    // step 2 in requirements
+    IndexNode parent = fetch_node(node->get_parent_page_no());
+    if (!parent.valid()) {
+        throw InternalError("failed to fetch parent node");
+    }
+
+    // 找到当前结点在父结点中的位置
+    int index = parent->find_child(&node.node());
+
+    // 优先选择左兄弟；若当前结点是第一个孩子，则选择右兄弟
+    int neighbor_index = (index > 0) ? index - 1 : index + 1;
+
+    // 超出 size 的错误处理
+    if (neighbor_index >= parent->get_size()) {
+        throw InternalError("no valid sibling for redistribution");
+    }
+
+    IndexNode neighbor_node = fetch_node(
+        parent->value_at(neighbor_index)
+    );
+
+    if (!neighbor_node.valid()) {
+        throw InternalError("failed to fetch sibling node");
+    }
+
+    // 5. 判断两个结点能否通过重新分配恢复合法容量
+    int total_size = node->get_size() + neighbor_node->get_size();
+    int min_size = node->get_min_size();
+
+    if (total_size >= 2 * min_size) {
+        // 两个结点都有足够空间维持最小容量
+        redistribute(neighbor_node, node, parent, index);
+        return false;
+    }
+
+    // 无法维持两个合法结点，合并为一个
+    // coalesce 内部负责更新父结点，并在需要时向上递归
+    coalesce(
+        neighbor_node,
+        node,
+        parent,
+        index,
+        transaction,
+        root_is_latched
+    );
+
+    return true;
 }
 
 /**
@@ -708,7 +1144,64 @@ bool BPlusTree::adjust_root(IndexNode& old_root_node) {
     // 1. 如果old_root_node是内部结点，并且大小为1，则直接把它的孩子更新成新的根结点
     // 2. 如果old_root_node是叶结点，且大小为0，则直接更新root page
     // 3. 除了上述两种情况，不需要进行操作
+    if (!old_root_node.valid() || !old_root_node->is_root_page()) {
+        throw InternalError("invalid root node");
+    }
 
+    // 情况 1：内部根结点只剩一个孩子
+    // 删除这一层根结点，让唯一的孩子成为新根
+    if (!old_root_node->is_leaf_page() &&
+        old_root_node->get_size() == 1) {
+
+        page_id_t child_page_no = old_root_node->value_at(0);
+        IndexNode child = fetch_node(child_page_no);
+
+        if (!child.valid()) {
+            throw InternalError("failed to fetch new root child");
+        }
+
+        old_root_node->remove_and_return_only_child();
+        old_root_node.mark_dirty();
+
+        // 新根不再有父结点
+        child->set_parent_page_no(INDEX_NO_PAGE);
+        child.mark_dirty();
+
+        // 更新索引文件头
+        set_root_page(child_page_no);
+
+        // 原根结点已从有效树结构中移除
+        record_page_deletion();
+
+        return true;
+    }
+
+    // 情况 2：根结点是叶子，且最后一条记录已被删除
+    if (old_root_node->is_leaf_page() &&
+        old_root_node->get_size() == 0) {
+
+        IndexNode sentinel = fetch_node(INDEX_LEAF_HEADER_PAGE);
+
+        if (!sentinel.valid()) {
+            throw InternalError("failed to fetch leaf sentinel");
+        }
+
+        // 空树中，叶子链表哨兵指向自身
+        sentinel->set_prev_leaf(INDEX_LEAF_HEADER_PAGE);
+        sentinel->set_next_leaf(INDEX_LEAF_HEADER_PAGE);
+        sentinel.mark_dirty();
+
+        // 索引树变为空树
+        set_root_page(INDEX_NO_PAGE);
+        file_header_->first_leaf_ = INDEX_LEAF_HEADER_PAGE;
+        file_header_->last_leaf_ = INDEX_LEAF_HEADER_PAGE;
+
+        record_page_deletion();
+
+        return true;
+    }
+
+    // 情况 3：根结点仍然合法，无需调整
     return false;
 }
 
@@ -732,11 +1225,63 @@ void BPlusTree::redistribute(IndexNode& neighbor_node, IndexNode& node, IndexNod
     // 2. 从neighbor_node中移动一个键值对到node结点中
     // 3. 更新父节点中的相关信息，并且修改移动键值对对应孩字结点的父结点信息（update_child_parent函数）
     // 注意：neighbor_node的位置不同，需要移动的键值对不同，需要分类讨论
+    // index > 0：neighbor 是左兄弟
+    if (index > 0) {
+        int last = neighbor_node->get_size() - 1;
+
+        // 将左兄弟的最后一个键值对移动到 node 开头
+        node->insert_pair(
+            0,
+            neighbor_node->get_key(last),
+            *neighbor_node->get_rid(last)
+        );
+
+        neighbor_node->erase_pair(last);
+
+        // 内部结点：被移动的孩子现在属于 node
+        if (!node->is_leaf_page()) {
+            update_child_parent(node, 0);
+        }
+
+        // node 的最小 key 已改变
+        parent->set_key(index, node->get_key(0));
+    } else {
+        // index == 0：neighbor 是右兄弟
+        int insert_pos = node->get_size();
+
+        // 将右兄弟的第一个键值对移动到 node 末尾
+        node->insert_pair(
+            insert_pos,
+            neighbor_node->get_key(0),
+            *neighbor_node->get_rid(0)
+        );
+
+        neighbor_node->erase_pair(0);
+
+        // 内部结点：更新被移动孩子的 parent_page
+        if (!node->is_leaf_page()) {
+            update_child_parent(node, insert_pos);
+        }
+
+        // 更新两个孩子在父结点中的导航 key
+        parent->set_key(0, node->get_key(0));
+        parent->set_key(1, neighbor_node->get_key(0));
+    }
+
+    node.mark_dirty();
+    neighbor_node.mark_dirty();
+    parent.mark_dirty();
+
+    // 如果 parent 的最小 key 改变，继续向祖先传播
+    update_ancestor_keys(parent);
 }
 
 /**
- * @brief 合并(Coalesce)函数是将node和其直接前驱进行合并，也就是和它左边的neighbor_node进行合并；
- * 假设node一定在右边。如果上层传入的index=0，说明node在左边，那么交换node和neighbor_node，保证node在右边；合并到左结点，实际上就是删除了右结点；
+ * @brief 合并(Coalesce)函数是将node和其直接前驱进行合并，
+ * 也就是和它左边的neighbor_node进行合并；
+ * 假设node一定在右边。如果上层传入的index=0，说明node在左边，
+ * 那么交换node和neighbor_node，保证node在右边；
+ * 合并到左结点，实际上就是删除了右结点；
  * Move all the key & value pairs from one page to its sibling page, and notify buffer pool manager to delete this page.
  * Parent page must be adjusted to take info of deletion into account. Remember to deal with coalesce or redistribute
  * recursively if necessary.
@@ -762,7 +1307,78 @@ bool BPlusTree::coalesce(IndexNode& neighbor_node,
     // 3. 释放和删除node结点，并删除parent中node结点的信息，返回parent是否需要被删除
     // 提示：如果是叶子结点且为最右叶子结点，需要更新file_header_.last_leaf
 
-    return false;
+    // 1. 确定左右结点
+    // index == 0 时，node 在左、neighbor 在右
+    // index > 0  时，neighbor 在左、node 在右
+    IndexNode& left = (index == 0)
+        ? node : neighbor_node;
+
+    IndexNode& right = (index == 0)
+        ? neighbor_node : node;
+
+    // 右结点在 parent 中对应的导航项位置
+    int right_index = (index == 0) ? 1 : index;
+
+    // 2. 将右结点所有键值对追加到左结点
+    int left_old_size = left->get_size();
+    int right_size = right->get_size();
+
+    if (right_size > 0) {
+        left->insert_pairs(
+            left_old_size,
+            right->get_key(0),
+            right->get_rid(0),
+            right_size
+        );
+    }
+
+    // 3. 维护孩子父指针或叶子双向链表
+    if (!left->is_leaf_page()) {
+        // 内部结点：右结点原有的孩子全部转移到 left
+        for (int i = left_old_size; i < left->get_size(); ++i) {
+            update_child_parent(left, i);
+        }
+    } else {
+        // 叶子结点：从链表中移除右结点
+        unlink_leaf(right);
+
+        // 如果被移除的是最后一个叶子
+        if (file_header_->last_leaf_ == right->get_page_no()) {
+            file_header_->last_leaf_ = left->get_page_no();
+        }
+    }
+
+    left.mark_dirty();
+
+    // 4. 从父结点删除指向右结点的导航项
+    parent->erase_pair(right_index);
+
+    // 左结点可能原本为空，合并后最小 key 已改变
+    // 需要修正父结点中指向 left 的导航 key
+    if (parent->get_size() > 0) {
+        parent->set_key(
+            right_index - 1,
+            left->get_key(0)
+        );
+    }
+
+    parent.mark_dirty();
+
+    // 5. 更新父结点的祖先导航信息
+    if (parent->get_size() > 0) {
+        update_ancestor_keys(parent);
+    }
+
+    // 6. 右结点已经从有效树结构中移除
+    record_page_deletion();
+
+    // 父结点可能因此下溢，递归修复
+    // interesting. 这一块都是用 bool 来作为统一表达.
+    return coalesce_or_redistribute(
+        parent,
+        transaction,
+        root_is_latched
+    );
 }
 
 /**
@@ -777,6 +1393,8 @@ Rid BPlusTree::get_rid(const IndexPosition& position) const {
     if (!node.valid() || position.slot_no < 0 || position.slot_no >= node->get_size()) {
         throw IndexEntryNotFoundError();
     }
+    // ? interesting , 这个 guard 提供的生命周期是怎样的?
+    // 这个指针持续到刚好被调用完毕吗?
     return *node->get_rid(position.slot_no);
 }
 
@@ -915,6 +1533,9 @@ void BPlusTree::unlink_leaf(IndexNode& leaf) {
 
 void BPlusTree::record_page_deletion() { file_header_->page_count_--; }
 
+/**
+ * node 是父节点, child_idx 是从它开始访问 children
+ */
 void BPlusTree::update_child_parent(IndexNode& node, int child_idx) {
     if (!node.valid() || node->is_leaf_page()) {
         return;

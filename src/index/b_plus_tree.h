@@ -75,8 +75,14 @@ public:
         return key;
     }
 
-    /* 得到第i个孩子结点的page_no */
-    page_id_t value_at(int i) const noexcept { return get_rid(i)->page_no; }
+    /**  
+     * @brief 得到第i个孩子结点的page_no
+     * 这里的 get_rid 结果, 竟然可以进一步返回 page_no. 
+     * 
+    */
+    page_id_t value_at(int i) const noexcept { 
+        return get_rid(i)->page_no; 
+    }
 
     page_id_t get_page_no() const noexcept;
 
