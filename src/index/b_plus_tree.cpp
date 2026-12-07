@@ -121,7 +121,7 @@ int BPlusTreeNode::find_child(const BPlusTreeNode* child) const {
  * @note 返回key index（同时也是rid index），作为slot no
  */
 int BPlusTreeNode::lower_bound(const char* target) const {
-    // Todo:
+    // todo-lab5:
     // 查找当前节点中第一个大于等于target的key，并返回key的位置给上层
     // 提示: 可以采用多种查找方式，如顺序遍历、二分查找等；使用compare_index_key()函数进行比较
     /*
@@ -175,7 +175,7 @@ int BPlusTreeNode::lower_bound(const char* target) const {
  *        （只会出现在最左侧路径上）。
  */
 int BPlusTreeNode::upper_bound(const char* target) const {
-    // Todo:
+    // todo-lab5:
     // 查找当前节点中第一个大于target的key，并返回key的位置给上层
     // 提示: 可以采用多种查找方式：顺序遍历、二分查找等；使用compare_index_key()函数进行比较
     int left = 0;
@@ -216,7 +216,7 @@ int BPlusTreeNode::upper_bound(const char* target) const {
  * @return 目标key是否存在
  */
 bool BPlusTreeNode::leaf_lookup(const char* key, Rid** value) {
-    // Todo:
+    // todo-lab5:
     // 1. 在叶子节点中获取目标key所在位置
     // 2. 判断目标key是否存在
     // 3. 如果存在，获取key对应的Rid，并赋值给传出参数value
@@ -245,7 +245,7 @@ bool BPlusTreeNode::leaf_lookup(const char* key, Rid** value) {
  * @return page_id_t 目标key所在的孩子节点（子树）的存储页面编号
  */
 page_id_t BPlusTreeNode::internal_lookup(const char* key) {
-    // Todo:
+    // todo-lab5:
     // 1. 查找当前非叶子节点中目标key所在孩子节点（子树）的位置；key 比第一个 key 还小时进入第一个孩子
     // 2. 获取该孩子节点（子树）所在页面的编号
     // 3. 返回页面编号
@@ -279,7 +279,7 @@ page_id_t BPlusTreeNode::internal_lookup(const char* key) {
  *                      key           key_slot
  */
 void BPlusTreeNode::insert_pairs(int pos, const char* key, const Rid* rid, int n) {
-    // Todo:
+    // todo-lab5:
     // 1. 判断pos的合法性
     // 2. 通过key获取n个连续键值对的key值，并把n个key值插入到pos位置
     // 3. 通过rid获取n个连续键值对的rid值，并把n个rid值插入到pos位置
@@ -334,7 +334,7 @@ void BPlusTreeNode::insert_pairs(int pos, const char* key, const Rid* rid, int n
  * @return int 键值对数量
  */
 int BPlusTreeNode::insert(const char* key, const Rid& value) {
-    // Todo:
+    // todo-lab5:
     // 1. 查找要插入的键值对应该插入到当前节点的哪个位置
     // 2. 插入键值对并保持有序；相同 key 可以并存（插在已有相同 key 的后面）
     // 3. 返回完成插入操作之后的键值对数量
@@ -375,7 +375,7 @@ int BPlusTreeNode::insert(const char* key, const Rid& value) {
  * @param pos 要删除键值对的位置
  */
 void BPlusTreeNode::erase_pair(int pos) {
-    // Todo:
+    // todo-lab5:
     // 1. 删除该位置的key
     // 2. 删除该位置的rid
     // 3. 更新结点的键值对数量
@@ -406,7 +406,7 @@ void BPlusTreeNode::erase_pair(int pos) {
  * @return 完成删除操作后的键值对数量
  */
 int BPlusTreeNode::remove(const char* key, const Rid& rid) {
-    // Todo:
+    // todo-lab5:
     // 1. 查找 (key, rid) 所在的位置；同一 key 可能有多条，要同时匹配 rid
     // 2. 如果存在则删除该键值对
     // 3. 返回完成删除操作后的键值对数量
@@ -467,7 +467,7 @@ std::pair<IndexNode, bool> BPlusTree::find_leaf_page(const char* key,
                                                      IndexOperation operation,
                                                      Transaction* transaction,
                                                      bool find_first) {
-    // Todo:
+    // todo-lab5:
     // 1. 获取根节点
     // 2. 从根节点开始不断向下查找目标key
     // 3. 找到包含该key值的叶子结点停止查找，并返回叶子节点
@@ -516,7 +516,7 @@ std::pair<IndexNode, bool> BPlusTree::find_leaf_page(const char* key,
  */
 bool BPlusTree::get_value(const char* key, std::vector<Rid>* result, Transaction* transaction) {
     std::lock_guard<std::mutex> tree_lock(root_latch_); // 并发：整棵树的粗粒度互斥
-    // Todo:
+    // todo-lab5:
     // 1. 获取目标 key 所在的叶子结点
     // 2. 找到该 key 的全部记录（非唯一索引可能有多条），把 rid 放入 result
     // 思考：同一 key 的记录跨越多个叶子时，第 1 步找到的叶子是否一定包含第一条？
@@ -600,7 +600,7 @@ bool BPlusTree::get_value(const char* key, std::vector<Rid>* result, Transaction
  * @note 返回的 IndexNode 拥有新页的 pin；原 node 仍由调用方持有。
  */
 IndexNode BPlusTree::split(IndexNode& node) {
-    // Todo:
+    // todo-lab5:
     // 1. 将原结点的键值对平均分配，右半部分分裂为新的右兄弟结点 ok
     //    需要初始化新节点的page_hdr内容 ok
     // 2. 如果新的右兄弟结点是叶子结点，更新新旧节点的prev_leaf和next_leaf指针
@@ -682,7 +682,7 @@ void BPlusTree::insert_into_parent(IndexNode& old_node,
                                    const char* key,
                                    IndexNode& new_node,
                                    Transaction* transaction) {
-    // Todo:
+    // todo-lab5:
     // 1. 分裂前的结点（原结点, old_node）是否为根结点，如果为根结点需要分配新的root
     // 2. 获取原结点（old_node）的父亲结点
     // 3. 获取key对应的rid，并将(key, rid)插入到父亲结点
@@ -770,7 +770,7 @@ void BPlusTree::insert_into_parent(IndexNode& old_node,
  * @pre 调用方不会重复插入完全相同的 (key, value)。
  */
 page_id_t BPlusTree::insert_entry(const char* key, const Rid& value, Transaction* transaction) {
-    // Todo:
+    // todo-lab5:
     // 1. 若 is_unique() 且 key 已存在，抛出 DuplicateKeyError
     // 2. 查找 (key, value) 应该插入到哪个叶子节点
     // 3. 在该叶子节点中插入键值对
@@ -930,7 +930,7 @@ page_id_t BPlusTree::insert_entry(const char* key, const Rid& value, Transaction
  * @return 该 (key, rid) 存在并被删除时返回 true
  */
 bool BPlusTree::delete_entry(const char* key, const Rid& rid, Transaction* transaction) {
-    // Todo:
+    // todo-lab5:
     // 1. 获取 (key, rid) 所在的叶子结点；与 get_value 一样，它可能不在第一次找到的叶子里
     // 可能在左边
     // 2. 只删除这一条键值对（同一 key 的其他记录保留）
@@ -1072,7 +1072,7 @@ bool BPlusTree::delete_entry(const char* key, const Rid& rid, Transaction* trans
  * Otherwise, merge(Coalesce).
  */
 bool BPlusTree::coalesce_or_redistribute(IndexNode& node, Transaction* transaction, bool* root_is_latched) {
-    // Todo:
+    // todo-lab5:
     // 1. 判断node结点是否为根节点
     //    1.1 如果是根节点，需要调用AdjustRoot() 函数来进行处理，返回根节点是否需要被删除
     //    1.2 如果不是根节点，并且不需要执行合并或重分配操作，则直接返回false，否则执行2
@@ -1151,7 +1151,7 @@ bool BPlusTree::coalesce_or_redistribute(IndexNode& node, Transaction* transacti
  * @note size of root page can be less than min size and this method is only called within coalesce_or_redistribute()
  */
 bool BPlusTree::adjust_root(IndexNode& old_root_node) {
-    // Todo:
+    // todo-lab5:
     // 1. 如果old_root_node是内部结点，并且大小为1，则直接把它的孩子更新成新的根结点
     // 2. 如果old_root_node是叶结点，且大小为0，则直接更新root page
     // 3. 除了上述两种情况，不需要进行操作
@@ -1231,7 +1231,7 @@ bool BPlusTree::adjust_root(IndexNode& old_root_node) {
  * 注意更新parent结点的相关kv对
  */
 void BPlusTree::redistribute(IndexNode& neighbor_node, IndexNode& node, IndexNode& parent, int index) {
-    // Todo:
+    // todo-lab5:
     // 1. 通过index判断neighbor_node是否为node的前驱结点
     // 2. 从neighbor_node中移动一个键值对到node结点中
     // 3. 更新父节点中的相关信息，并且修改移动键值对对应孩字结点的父结点信息（update_child_parent函数）
@@ -1312,7 +1312,7 @@ bool BPlusTree::coalesce(IndexNode& neighbor_node,
                          int index,
                          Transaction* transaction,
                          bool* root_is_latched) {
-    // Todo:
+    // todo-lab5:
     // 1. 用index判断neighbor_node是否为node的前驱结点，若不是则交换两个结点，让neighbor_node作为左结点，node作为右结点
     // 2. 把node结点的键值对移动到neighbor_node中，并更新node结点孩子结点的父节点信息（调用update_child_parent函数）
     // 3. 释放和删除node结点，并删除parent中node结点的信息，返回parent是否需要被删除
@@ -1419,7 +1419,7 @@ Rid BPlusTree::get_rid(const IndexPosition& position) const {
  *       IndexScan::next() 产生的位置直接比较。
  */
 IndexPosition BPlusTree::lower_bound(const char* key) {
-    // Todo:
+    // todo-lab5:
     // 1. 找到可能包含目标 key 的叶子，并在叶子内定位
     // 2. 按上面的位置规范调整返回值
     // 思考：非唯一索引中，“第一个 >= key”的索引项可能在哪个叶子里？
@@ -1482,7 +1482,7 @@ IndexPosition BPlusTree::lower_bound(const char* key) {
  * @note 位置规范与 lower_bound() 相同。
  */
 IndexPosition BPlusTree::upper_bound(const char* key) {
-    // Todo:
+    // todo-lab5:
     // 1. 找到可能包含目标 key 的叶子，并在叶子内定位
     // 2. 按 lower_bound() 的位置规范调整返回值
 

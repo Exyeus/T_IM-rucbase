@@ -10,7 +10,7 @@
  * @param file_handle
  */
 RmScan::RmScan(const RmFileHandle* file_handle) : file_handle_(file_handle) {
-    // Todo:
+    // todo-lab4:
     // 初始化file_handle和rid（指向第一个存放了记录的位置）
     // first_free_page 是对于分配任务而言
     // 像这样, 对于已经有了的, 就要考虑 RM_FIRST_RECORD_PAGE
@@ -52,7 +52,7 @@ RmScan::RmScan(const RmFileHandle* file_handle) : file_handle_(file_handle) {
  * @brief 找到文件中下一个存放了记录的位置
  */
 void RmScan::next() {
-    // Todo:
+    // todo-lab4:
     // 找到文件中下一个存放了记录的非空闲位置，用rid_来指向这个位置
     if (rid_.page_no == INVALID_PAGE_ID) {
         return;
@@ -94,7 +94,7 @@ void RmScan::next() {
  * @brief ​ 判断是否到达文件末尾
  */
 bool RmScan::is_end() const {
-    // Todo: 修改返回值
+    // todo-lab4: 修改返回值
 
     // 这个条件只能说明当前 Slot 编号已经超过本页的有效范围，不能说明整个文件都遍历完了。
     // rid_.slot_no >= file_handle_->file_hdr_.num_records_per_page
