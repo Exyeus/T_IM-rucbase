@@ -30,7 +30,7 @@ std::string IndexManager::make_index_name(const std::string& table_name,
     }
     return index_name + ".idx";
 }
-
+// Seemingly just to convert table_name into a normalized index name.
 std::string IndexManager::make_index_name(const std::string& table_name,
                                           const std::vector<ColMeta>& index_columns) const {
     std::string index_name = table_name;

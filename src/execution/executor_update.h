@@ -17,6 +17,19 @@
 #include "system/sm_manager.h"
 #include "system/sm_meta.h"
 
+/**
+ * Update 可以理解为旧索引项的删除、新索引项的插入，以及原地更新 Record。
+ * 假设执行：
+    UPDATE student SET age = 21 WHERE id = 1001;
+
+    那么刚才的三个索引会发生什么变化？
+    索引	            Old Key	        New Key	操作
+    INDEX(id)	        1001	        1001	跳过
+    INDEX(age)	        20	            21	    删除旧项，插入新项
+    INDEX(age, score)	(20, 95)	   (21, 95)	删除旧项，插入新项
+    
+    Rid 始终保持不变。
+ */
 class UpdateExecutor : public AbstractExecutor {
 private:
     TabMeta tab_;
@@ -49,7 +62,9 @@ public:
      *         （记录本身以及它在所有索引中的项）必须恢复原状。
      * @note 把一行的唯一键更新为它原来的值不算冲突。
      */
-    std::unique_ptr<RmRecord> next() override { throw NotImplementedError("UpdateExecutor::next"); }
+    std::unique_ptr<RmRecord> next() override { 
+        throw NotImplementedError("UpdateExecutor::next"); 
+    }
 
     Rid& rid() override { return abstract_rid_; }
 };

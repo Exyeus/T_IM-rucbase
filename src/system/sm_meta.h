@@ -53,6 +53,10 @@ struct IndexMeta {
         }
     }
 
+    /**
+     * key out 作为一个 char* bytes, 机制是将 当前 IndexMeta 里面的 cols 复制拼接.
+     * cols 只是这个 index 拥有的 cols, 不是一条 record 的所有字段.
+     */
     void encode_key(const char* record, char* key_out) const {
         int offset = 0;
         for (const auto& column : cols) {
@@ -61,6 +65,9 @@ struct IndexMeta {
         }
     }
 
+    /**
+     * 把 record 在索引里面的各个字段拼接起来, 形成一个 key
+     */
     [[nodiscard]] std::vector<char> make_key(const char* record) const {
         std::vector<char> key(static_cast<size_t>(col_tot_len));
         encode_key(record, key.data());

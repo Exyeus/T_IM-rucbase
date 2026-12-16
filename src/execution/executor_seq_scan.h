@@ -26,7 +26,7 @@ private:
     RmFileHandle* fh_;                  // 表的数据文件句柄
     std::vector<ColMeta> cols_;         // scan后生成的记录的字段
     size_t len_;                        // scan后生成的每条记录的长度
-    std::vector<Condition> fed_conds_;  // 同conds_，两个字段相同
+    std::vector<Condition> fed_conds_;  // 同conds_，两个字段相同(???
 
     Rid rid_{.page_no = INVALID_PAGE_ID, .slot_no = -1};
     std::unique_ptr<RecScan> scan_;  // table_iterator
@@ -49,7 +49,9 @@ public:
     }
 
     /**
-     * @brief 构建表迭代器scan_,并开始迭代扫描,直到扫描到第一个满足谓词条件的元组停止,并赋值给rid_
+     * @brief 构建表迭代器scan_,
+     * 并开始迭代扫描,直到扫描到第一个满足谓词条件的元组停止,
+     * 并赋值给rid_
      *
      */
     void begin_tuple() override { throw NotImplementedError("SeqScanExecutor::begin_tuple"); }

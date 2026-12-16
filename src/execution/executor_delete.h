@@ -16,6 +16,8 @@
 #include "record/rm_file_handle.h"
 #include "system/sm_manager.h"
 #include "system/sm_meta.h"
+#include "common/context.h"
+#include "index/index_manager.h"
 
 class DeleteExecutor : public AbstractExecutor {
 private:
@@ -45,7 +47,24 @@ public:
      * @brief 按 rids_ 删除记录，并按 (key, rid) 删除它在每个索引中的项。
      * @note 同一 key 在普通索引中可能对应多条记录，只能删掉属于当前记录的那一条。
      */
-    std::unique_ptr<RmRecord> next() override { throw NotImplementedError("DeleteExecutor::next"); }
+    std::unique_ptr<RmRecord> next() override { 
+        for (const auto& rid: rids_) {
+            auto rec = fh_->get_record(rid, context_);
 
-    Rid& rid() override { return abstract_rid_; }
+            for (const auto& index : tab_.indexes) {
+                auto index_name = sm_manager_->get_index_manager()->make_index_name(tab_name_, index.cols);
+                auto* ih = sm_manager_->indexes_.at(index_name).get();
+
+                auto key = index.make_key(rec->data);
+
+                ih->delete_entry(key.data(), rid, context_? context_->transaction(): nullptr);
+            }
+            fh_->delete_record(rid, context_);
+        }
+        return nullptr;
+    }
+
+    Rid& rid() override { 
+        return abstract_rid_; 
+    }
 };
