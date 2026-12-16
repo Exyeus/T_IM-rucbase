@@ -36,3 +36,4 @@ deps/*
 .dockerignore
 
 *Test_db/
+.venv/

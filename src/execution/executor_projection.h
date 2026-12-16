@@ -14,6 +14,7 @@
 #include "executor_abstract.h"
 #include "record/rm_defs.h"
 #include "system/sm_meta.h"
+#include <cstring>
 
 class ProjectionExecutor : public AbstractExecutor {
 private:
@@ -39,11 +40,56 @@ public:
         len_ = curr_offset;
     }
 
-    void begin_tuple() override { throw NotImplementedError("ProjectionExecutor::begin_tuple"); }
+    void begin_tuple() override {
+        prev_->begin_tuple();
+    }
 
-    void next_tuple() override { throw NotImplementedError("ProjectionExecutor::next_tuple"); }
+    void next_tuple() override {
+        prev_->next_tuple();
+    }
 
-    std::unique_ptr<RmRecord> next() override { throw NotImplementedError("ProjectionExecutor::next"); }
+    bool is_end() const override {
+        return prev_->is_end();
+    }
 
+    size_t tuple_len() const override {
+        return len_;
+    }
+
+    const std::vector<ColMeta>& cols() const override {
+        return cols_;
+    }
+
+    ColMeta get_col_offset(const TabCol& target) override {
+        return *get_col(cols_, target);
+    }
+
+    std::unique_ptr<RmRecord> next() override {
+        if (is_end()) {
+            return nullptr;
+        }
+
+        // 获取子算子的原始记录
+        auto src = prev_->next();
+
+        // 为投影后的记录分配空间
+        auto dst = std::make_unique<RmRecord>(len_);
+
+        const auto& prev_cols = prev_->cols();
+
+        // 逐个拷贝需要投影的字段
+        for (size_t i = 0; i < sel_idxs_.size(); ++i) {
+            const auto& src_col = prev_cols[sel_idxs_[i]];
+            const auto& dst_col = cols_[i];
+
+            std::memcpy(
+                dst->data + dst_col.offset,
+                src->data + src_col.offset,
+                src_col.len
+            );
+        }
+
+        return dst;
+    }
     Rid& rid() override { return abstract_rid_; }
 };
