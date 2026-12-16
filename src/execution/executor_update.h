@@ -27,7 +27,7 @@
     INDEX(id)	        1001	        1001	跳过
     INDEX(age)	        20	            21	    删除旧项，插入新项
     INDEX(age, score)	(20, 95)	   (21, 95)	删除旧项，插入新项
-    
+
     Rid 始终保持不变。
  */
 class UpdateExecutor : public AbstractExecutor {
@@ -63,7 +63,88 @@ public:
      * @note 把一行的唯一键更新为它原来的值不算冲突。
      */
     std::unique_ptr<RmRecord> next() override { 
-        throw NotImplementedError("UpdateExecutor::next"); 
+        auto* txn = context_? context_->transaction(): nullptr;
+
+        struct IndexChange {
+            BPlusTree* ih;
+            std::vector<char> old_key;
+            std::vector<char> new_key;
+        };
+
+        for (const auto& rid : rids_) {
+            auto old_rec = fh_->get_record(rid, context_);
+            RmRecord new_rec(*old_rec);
+
+            /*
+            例如 SET age = 21, score = 99.5 会对应两个 SetClause：
+            lhs	        rhs
+            age	        21
+            score	    99.5
+            
+            */
+            for (auto& clause : set_clauses_) {
+                // 这句的现实意义
+                const auto& col = *tab_.get_col(clause.lhs.col_name);
+                auto& val = clause.rhs;
+
+                if (col.type != val.type) {
+                    throw IncompatibleTypeError(coltype2str(col.type), coltype2str(val.type));
+                }
+
+                if (val.raw == nullptr) {
+                    val.init_raw(col.len);
+                } else if (val.raw->size != col.len) {
+                    throw InternalError("Update value size mismatch");
+                }
+
+                std::memcpy(new_rec.data + col.offset, val.raw->data, col.len);
+            }
+            
+            // changes 最核心的作用是推迟实际修改，保证多个索引之间的一致性。
+            std::vector<IndexChange> changes;
+
+            for (const auto& index : tab_.indexes) {
+                auto old_key = index.make_key(old_rec->data);
+                auto new_key = index.make_key(new_rec.data);
+
+                if (old_key == new_key) {
+                    continue;
+                }
+
+                auto index_name = sm_manager_->get_index_manager()->make_index_name(
+                    tab_name_, index.cols
+                );
+
+                auto* ih = sm_manager_->indexes_.at(index_name).get();
+
+                // 如果必须是唯一索引
+                if (index.unique) {
+                    std::vector<Rid> results;
+                    ih->get_value(new_key.data(), &results, txn);
+
+                    for (const auto& existing_rid : results) {
+                        // 不等, 说明 1 key -> n records
+                        if (existing_rid != rid) {
+                            throw DuplicateKeyError();
+                        }
+                    }
+                }
+
+                // 记录真正的改动
+                // 如果 old_key == new_key, 不会得到记录;
+                // 
+                changes.push_back({ih, std::move(old_key), std::move(new_key)});
+            }
+
+            // 正式更新
+            for (auto& change : changes) {
+                change.ih->delete_entry(change.old_key.data(), rid, txn);
+                change.ih->insert_entry(change.new_key.data(), rid, txn);
+            }
+
+            fh_->update_record(rid, new_rec.data, context_);
+        }
+        return nullptr;
     }
 
     Rid& rid() override { return abstract_rid_; }

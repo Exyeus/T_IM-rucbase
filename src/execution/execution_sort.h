@@ -14,6 +14,8 @@
 #include "executor_abstract.h"
 #include "record/rm_defs.h"
 #include "system/sm_meta.h"
+#include <algorithm>
+#include "index/b_plus_tree.h"
 
 /**
  * @brief 按单个字段对子算子的输出排序。
@@ -28,6 +30,11 @@ private:
     bool is_desc_;                            // 是否降序
     // 提示：排序算子需要先读完子算子的全部输出，再按顺序返回。
     // 请自行添加保存记录和迭代位置所需的成员。
+    // 保存子算子输出的所有记录
+    std::vector<std::unique_ptr<RmRecord>> records_;
+
+    // 当前访问的记录下标
+    size_t cursor_ = 0;
 
 public:
     SortExecutor(std::unique_ptr<AbstractExecutor> prev, const TabCol& sel_cols, bool is_desc) {
@@ -36,11 +43,63 @@ public:
         is_desc_ = is_desc;
     }
 
-    void begin_tuple() override { throw NotImplementedError("SortExecutor::begin_tuple"); }
+    void begin_tuple() override {
+        // 1. 清空之前的状态
+        records_.clear();
+        cursor_ = 0;
 
-    void next_tuple() override { throw NotImplementedError("SortExecutor::next_tuple"); }
+        // 2. 收集子算子的全部记录
+        for (prev_->begin_tuple();
+            !prev_->is_end();
+            prev_->next_tuple()) {
 
-    std::unique_ptr<RmRecord> next() override { throw NotImplementedError("SortExecutor::next"); }
+            records_.push_back(prev_->next());
+        }
 
+        // 3. 根据指定字段进行排序
+        std::sort(records_.begin(), records_.end(),
+                [this](const auto& a, const auto& b) {
+            // 获取排序字段的起始地址
+            const char* lhs = a->data + sort_col_.offset;
+            const char* rhs = b->data + sort_col_.offset;
+
+            // 复用 B+ Tree 中已有的字段比较函数
+            int cmp = compare_index_key(
+                lhs,
+                rhs,
+                sort_col_.type,
+                sort_col_.len
+            );
+
+            // 降序或升序
+            return is_desc_ ? cmp > 0 : cmp < 0;
+        });
+    }
+
+    void next_tuple() override {
+        if (!is_end()) {
+            ++cursor_;
+        }
+    }
+
+    std::unique_ptr<RmRecord> next() override {
+        if (is_end()) {
+            return nullptr;
+        }
+
+        return std::make_unique<RmRecord>(*records_[cursor_]);
+    }
+
+    bool is_end() const override {
+        return cursor_ >= records_.size();
+    }
+
+    size_t tuple_len() const override {
+        return prev_->tuple_len();
+    }
+
+    const std::vector<ColMeta>& cols() const override {
+        return prev_->cols();
+    }
     Rid& rid() override { return abstract_rid_; }
 };
