@@ -1,20 +1,13 @@
 # 实验六 RUCBase-Lab3 查询执行实验
 
 **题目：** 元数据管理、DDL/DML 执行算子与排序归并连接  
-**姓名：** 田家铭  
-**学号：** 2024201556  
-**实验时间：** 2026-12  
-**代码版本：** [Exyeus/T_IM-rucbase · 1e3fb43](https://github.com/Exyeus/T_IM-rucbase/tree/1e3fb439420da45bd88bbc0da23425127bd5c316)
+**姓名：** 田家铭  **学号：** 2024201556  **实验时间：** 2026-12  
 
-计算机配置：Dell PowerEdge T640 服务器；2 颗 Intel Xeon Silver 4214 CPU @ 2.20 GHz，x86_64 架构。系统可见内存约 1510.58 GiB；项目所在分区为 `/dev/sda2`，文件系统为 ext4。操作系统：Ubuntu 22.04.3 LTS。
-
-编程语言：C++20。编程工具：GCC/G++ 13.1.0（Ubuntu 13.1.0-8ubuntu1~22.04）、CMake/CTest 3.22.1、Git 2.55.0、Python 3.10.12（`.venv` 虚拟环境中配置 pytest 9.2.0）。
+计算机配置：Dell PowerEdge T640 服务器；2 颗 Intel Xeon Silver 4214 CPU @ 2.20 GHz，x86_64 架构。系统可见内存约 1510.58 GiB；项目所在分区为 `/dev/sda2`，文件系统为 ext4。操作系统：Ubuntu 22.04.3 LTS。编程语言：C++20。编程工具：GCC/G++ 13.1.0（Ubuntu 13.1.0-8ubuntu1~22.04）、CMake/CTest 3.22.1、Git 2.55.0、Python 3.10.12（`.venv` 虚拟环境中配置 pytest 9.2.0）。
 
 ## 1. 实验结果及分析
 
 ### 1.1 实验目标与收获
-
-本次实验在存储管理（Lab 1）和 B+ 树索引管理（Lab 2）的基础上，完成了系统目录管理器 `SmManager` 的剩余接口和 Lab 3 要求的物理执行算子，涵盖元数据持久化、DDL 管理、单表与多表 DML 执行以及排序归并连接。插入算子由框架提供，索引扫描算子不在本次实验范围内。
 
 在前两次实验中，我已经分别从底层建立起对数据和索引的物理认识：Lab 1 让我看到数据最终以定长记录（`RmRecord`）的形式存放在数据页的槽位中，并通过记录标识符 `Rid` 完成寻址；Lab 2 让我看到 `BPlusTree` 如何组织键值与指针，承担起 `key -> Rid -> record` 的正向加速访问。而本次实验则把焦点推进到对记录的查询与操作层面——通过 `DELETE`、`UPDATE`、`Sort`、`Join` 等算子真正消费和修改元组，并在这个过程中暴露出**反向访问**的需求：以 `DELETE` 为例，扫描算子已经拿到了待删除元组的 `Rid`，但执行器仍必须回表读取完整记录，因为各棵索引树需要按 `(key, Rid)` 精确删除索引项，仅凭物理位置 `Rid` 无法反推出该记录在不同索引上的键。
 
@@ -267,33 +260,6 @@ SELECT * FROM student, grade WHERE student.class = grade.sid;
 ![Lab 3 测试终端运行结果](./lab6-terminal-output.png)
 
 *图 1　虚拟环境配置、构建与 Lab 3 全量 CTest 运行结果（本次实验终端截图）*
-
-各 CTest 测试目标的运行明细如下：
-
-| CTest 测试目标 | 验证范围与用例数 | 运行结果 | 耗时 |
-|---|---|---|---:|
-| `lab3_sort_executor_test` | 排序算子单元测试（5 项：升降序、重复值、浮点/字符串非首列、空/单行、500 行随机输入） | Passed | 0.03 s |
-| `lab3_merge_join_test` | 归并连接算子单元测试（8 项：一对一/一对多/多对多、首尾分组、空输入、浮点/字符串键、残余谓词、30 轮随机输入与单遍扫描校验） | Passed | 0.11 s |
-| `framework_query_planning_test` | 查询语义分析、谓词下推、索引选择与执行计划生成测试（33 项） | Passed | 0.02 s |
-| `blackbox_pytest_dependency` | 验证 CMake 绑定的 Python 解释器可正确导入 `pytest` | Passed | 0.17 s |
-| `lab3_query_blackbox_test` | 通过 `blackbox_query_client` 端到端运行 `basic_query_test1`–`7` 并核对带类型参考答案 | Passed | 2.25 s |
-| `lab3_regress_blackbox_test` | 通过 `blackbox_regress_client` 执行 `basic_query_test1` 回归校验 | Passed | 0.56 s |
-
-按照实验任务书及指导文档（`docs/RUCBase-Lab3[查询执行].md`）中的 9 项计分测试点汇总，`lab3_query_blackbox_test` 通过 pytest 参数化执行 `src/test/query/query_sql/` 下的 7 组 SQL 用例（亦可通过 `src/test/query/query_unit_test.py` 单独拉起对应 pytest 用例），与 2 项算子单元测试共同覆盖全部 100 分测试要求：
-
-| 计分测试点 | 对应实验内容与主要验证范围 | 分值 | 运行入口 / 所属测试目标 | 结果 |
-|---|---|---:|---|---|
-| `basic_query_test1` | 表与索引的创建、删除及非法 DDL 错误路径 | 20 | `lab3_query_blackbox_test` / `lab3_regress_blackbox_test` | 通过 |
-| `basic_query_test2` | 单表插入、带谓词顺序扫描查询及非法列名报错 | 10 | `lab3_query_blackbox_test` | 通过 |
-| `basic_query_test3` | 单表记录更新与条件查询校验 | 10 | `lab3_query_blackbox_test` | 通过 |
-| `basic_query_test4` | 单表记录删除与条件查询校验 | 10 | `lab3_query_blackbox_test` | 通过 |
-| `basic_query_test5` | 笛卡尔积、多表嵌套循环连接与投影 | 20 | `lab3_query_blackbox_test` | 通过 |
-| `basic_query_test6` | 唯一索引冲突、已有数据回填、复合唯一键及多索引一致性 | 10 | `lab3_query_blackbox_test` | 通过 |
-| `lab3_sort_executor_test` | 排序算子内存排序、升降序与单遍扫描校验 | 5 | `lab3_sort_executor_test` | 通过 |
-| `lab3_merge_join_test` | 归并连接算子重复键分组、残余谓词、有序性与单遍扫描校验 | 10 | `lab3_merge_join_test` | 通过 |
-| `basic_query_test7` | `enable_sortmerge` 开关、多对多连接、三表连接、空表、不同键类型与残余谓词 | 5 | `lab3_query_blackbox_test` | 通过 |
-
-对照参考答案文件核验关键用例输出：在 `basic_query_answer6.typed.jsonl` 中，冲突更新测试后 `pair` 表最终保留 `(1, 1, 'x')`、`(2, 5, 'y')`、`(3, 6, 'z')` 与 `(7, 20, 'w')`，与 1.5.3 节中“预检发现冲突后拒绝更新”的推演一致；在 `basic_query_answer7.typed.jsonl` 中，前三条连接查询的结果行数分别为 7 行、5 行和 12 行（第 1 条按学号匹配，跳过无对应学生的 `sid = 6`；第 2 条进一步排除了 60.0 与 66.0 两行低分记录；第 3 条按班号连接产生 1.6.4 节推导的 12 行），黑盒测试的实际输出在上述用例范围内与参考答案一致。
 
 #### 1.7.2 测试环境配置与调试验证过程
 
