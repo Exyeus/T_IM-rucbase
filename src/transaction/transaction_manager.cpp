@@ -13,7 +13,27 @@ Transaction* TransactionManager::begin(LogManager* log_manager) {
     // 2. 把 unique_ptr 移入 txn_map_。
     // 3. 返回表中的借用指针。
 
-    return nullptr;
+    std::scoped_lock guard(latch_);
+    // Transaction(txn_id_t txn_id, IsolationLevel isolation_level = IsolationLevel::SERIALIZABLE)
+    // if (log_manager == nullptr) {
+    //     throw InternalError("Invalid log manager");
+    // } AI 大人说是目前不一定用得到 logmgr
+
+    txn_id_t new_txn_id = next_txn_id_;
+
+    // 不管了, 先使用默认的隔离级别吧
+
+    auto new_txn_ptr = std::make_unique<Transaction>(
+        new_txn_id, IsolationLevel::SERIALIZABLE
+    );
+
+    // 为了 2PL, 设置成 GROWING
+    new_txn_ptr->set_state(TransactionState::GROWING);
+    txn_map_[new_txn_id] = std::move(new_txn_ptr);
+
+    next_txn_id_++;
+
+    return txn_map_.at(new_txn_id).get();
 }
 
 /**

@@ -15,7 +15,11 @@ class LockManager;
 class LogManager;
 class SmManager;
 
-enum class ConcurrencyMode { TWO_PHASE_LOCKING = 0, BASIC_TO };
+// 选择并发模式: 2PL/TO?
+enum class ConcurrencyMode { 
+    TWO_PHASE_LOCKING = 0, 
+    BASIC_TO 
+};
 
 class TransactionManager {
 public:
@@ -60,9 +64,13 @@ public:
 
 private:
     ConcurrencyMode concurrency_mode_;
+
+    // 原子地分配不同事务的 ID
     std::atomic<txn_id_t> next_txn_id_{0};
     std::atomic<timestamp_t> next_timestamp_{0};
+    // 保护事务表的并发修改
     std::mutex latch_;
+    // 存储并拥有正在管理的事务对象
     std::unordered_map<txn_id_t, std::unique_ptr<Transaction>> txn_map_;
     SmManager* sm_manager_;
     LockManager* lock_manager_;
