@@ -15,7 +15,16 @@ std::unique_ptr<RmRecord> RmFileHandle::get_record(const Rid& rid, Context* cont
     // todo-lab4:
     // 1. 获取指定记录所在的page handle
     // 2. 初始化一个指向RmRecord的指针（赋值其内部的data和size）
+    // Lab4：读取记录前申请行级共享锁
+    if (context != nullptr && context->transaction() != nullptr) {
+        if (context->lock_manager() == nullptr) {
+            throw InternalError("Missing lock manager");
+        }
 
+        context->lock_manager()->lock_shared_on_record(
+            context->transaction(), rid, fd_
+        );
+    }
     if (rid.page_no < RM_FIRST_RECORD_PAGE || rid.page_no >= file_hdr_.num_pages) {
         throw PageNotExistError("record", rid.page_no);
     }
@@ -24,6 +33,12 @@ std::unique_ptr<RmRecord> RmFileHandle::get_record(const Rid& rid, Context* cont
         throw RecordNotFoundError(rid.page_no, rid.slot_no);
     }
 
+    if (context != nullptr && context->transaction() != nullptr) {
+        context->lock_manager()->lock_shared_on_record(
+            context->transaction(), rid, fd_
+        );
+    }
+    
     auto guard = fetch_page_guard(rid.page_no);
 
     if (!Bitmap::is_set(guard->bitmap, rid.slot_no)) {
@@ -191,6 +206,16 @@ void RmFileHandle::delete_record(const Rid& rid, Context* context) {
     // 1. 获取指定记录所在的page handle
     // 2. 更新page_handle.page_hdr中的数据结构
     // 注意考虑删除一条记录后页面未满的情况，需要调用release_page_handle()
+    // Lab4：删除记录前申请行级排他锁
+    if (context != nullptr && context->transaction() != nullptr) {
+        if (context->lock_manager() == nullptr) {
+            throw InternalError("Missing lock manager");
+        }
+
+        context->lock_manager()->lock_exclusive_on_record(
+            context->transaction(), rid, fd_
+        );
+    }
     if (rid.page_no < RM_FIRST_RECORD_PAGE || rid.page_no >= file_hdr_.num_pages) {
         throw PageNotExistError("record", rid.page_no);
     }
@@ -240,6 +265,17 @@ void RmFileHandle::update_record(const Rid& rid, const char* buf, Context* conte
     // todo-lab4:
     // 1. 获取指定记录所在的page handle
     // 2. 更新记录
+
+    // Lab4：修改记录前申请行级排他锁
+    if (context != nullptr && context->transaction() != nullptr) {
+        if (context->lock_manager() == nullptr) {
+            throw InternalError("Missing lock manager");
+        }
+
+        context->lock_manager()->lock_exclusive_on_record(
+            context->transaction(), rid, fd_
+        );
+    }
     if (rid.page_no < RM_FIRST_RECORD_PAGE || rid.page_no >= file_hdr_.num_pages) {
         throw PageNotExistError("record", rid.page_no);
     }

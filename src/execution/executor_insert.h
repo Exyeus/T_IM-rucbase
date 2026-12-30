@@ -109,12 +109,12 @@ public:
                     );
                 }
             } 
-
+            /*
             if (txn != nullptr) {
                 txn->append_write_record(
                     WriteRecord(WType::INSERT_TUPLE, tab_name_, rid_)
                 );
-            }
+            }*/
             
         } catch (...) {
             for (auto it = inserted.rbegin(); it != inserted.rend(); ++it) {

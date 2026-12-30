@@ -17,6 +17,7 @@
 #include "system/sm_manager.h"
 #include "system/sm_meta.h"
 #include "transaction/transaction.h"
+#include "transaction/concurrency/lock_manager.h"
 
 /**
  * Update 可以理解为旧索引项的删除、新索引项的插入，以及原地更新 Record。
@@ -73,6 +74,15 @@ public:
         };
 
         for (const auto& rid : rids_) {
+            if (context_ != nullptr && context_->transaction() != nullptr) {
+                if (context_->lock_manager() == nullptr) {
+                    throw InternalError("Missing lock manager");
+                }
+
+                context_->lock_manager()->lock_exclusive_on_record(
+                    context_->transaction(), rid, fh_->fd()
+                );
+            }
             auto old_rec = fh_->get_record(rid, context_);
             RmRecord new_rec(*old_rec);
 

@@ -19,6 +19,7 @@
 #include "common/context.h"
 #include "index/index_manager.h"
 #include "transaction/transaction.h"
+#include "transaction/concurrency/lock_manager.h"
 
 class DeleteExecutor : public AbstractExecutor {
 private:
@@ -51,6 +52,15 @@ public:
     std::unique_ptr<RmRecord> next() override { 
         auto* txn = context_ ? context_->transaction() : nullptr;
         for (const auto& rid: rids_) {
+            if (context_ != nullptr && context_->transaction() != nullptr) {
+                if (context_->lock_manager() == nullptr) {
+                    throw InternalError("Missing lock manager");
+                }
+
+                context_->lock_manager()->lock_exclusive_on_record(
+                    context_->transaction(), rid, fh_->fd()
+                );
+            }
             auto rec = fh_->get_record(rid, context_);
 
             for (const auto& index : tab_.indexes) {
