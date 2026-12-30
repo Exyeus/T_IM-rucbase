@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MulanPSL-2.0
 
 #include "rm_file_handle.h"
+#include "common/context.h"
+#include "transaction/concurrency/lock_manager.h"
 
 /**
  * @description: 获取当前表中记录号为rid的记录. 这个记录包括 record)_size 和从 page 返回的数据指针
@@ -45,6 +47,8 @@ Rid RmFileHandle::insert_record(const char* buf, Context* context) {
     // 4. 更新page_handle.page_hdr中的数据结构
     // 注意考虑插入一条记录后页面已满的情况，需要更新file_hdr_.first_free_page_no
 
+    // context->lock_manager; context->transaction; context->log_manager;
+
     auto guard = create_page_handle();
 
     int slot_no = Bitmap::first_bit(false, guard.bitmap, file_hdr_.num_records_per_page);
@@ -79,6 +83,102 @@ Rid RmFileHandle::insert_record(const char* buf, Context* context) {
  */
 void RmFileHandle::insert_record(const Rid& rid, const char* buf) {
     // 后续恢复/回滚实验使用的扩展接口，不属于 Lab1 评分任务。
+
+    // 1. 校验参数与 RID 范围
+    if (buf == nullptr) {
+        throw InternalError("Null record buffer");
+    }
+
+    if (rid.page_no < RM_FIRST_RECORD_PAGE ||
+        rid.page_no >= file_hdr_.num_pages) {
+        throw PageNotExistError("record", rid.page_no);
+    }
+
+    if (rid.slot_no < 0 ||
+        rid.slot_no >= file_hdr_.num_records_per_page) {
+        throw RecordNotFoundError(rid.page_no, rid.slot_no);
+    }
+
+    // 2. 获取原始记录所在页面
+    auto guard = fetch_page_guard(rid.page_no);
+    if (!guard.valid()) {
+        throw InternalError("Failed to fetch record page");
+    }
+
+    // 回滚 DELETE 时，原来的槽位应该是空闲的
+    if (Bitmap::is_set(guard->bitmap, rid.slot_no)) {
+        throw InternalError("Record slot is already occupied");
+    }
+
+    const int capacity = file_hdr_.num_records_per_page;
+    const int count = guard->page_hdr->num_records;
+
+    if (count < 0 || count >= capacity) {
+        throw InternalError("Invalid record count");
+    }
+
+    // 3. 如果恢复后页面变满，需要将其从空闲页链表移除
+    const bool will_be_full = (count + 1 == capacity);
+
+    if (will_be_full) {
+        const int next_page = guard->page_hdr->next_free_page_no;
+
+        if (file_hdr_.first_free_page_no == rid.page_no) {
+            // 目标页面刚好是链表头
+            file_hdr_.first_free_page_no = next_page;
+        } else {
+            // 目标页面在链表中间，需要找到前驱
+            int cursor = file_hdr_.first_free_page_no;
+            bool found = false;
+
+            for (int steps = 0;
+                 cursor != RM_NO_PAGE &&
+                 steps < file_hdr_.num_pages;
+                 ++steps) {
+
+                if (cursor < RM_FIRST_RECORD_PAGE ||
+                    cursor >= file_hdr_.num_pages) {
+                    throw InternalError("Invalid free-page chain");
+                }
+
+                auto prev_guard = fetch_page_guard(cursor);
+                if (!prev_guard.valid()) {
+                    throw InternalError("Failed to fetch free page");
+                }
+
+                const int successor =
+                    prev_guard->page_hdr->next_free_page_no;
+
+                if (successor == rid.page_no) {
+                    prev_guard->page_hdr->next_free_page_no = next_page;
+                    prev_guard.mark_dirty();
+                    found = true;
+                    break;
+                }
+
+                cursor = successor;
+            }
+
+            if (!found) {
+                throw InternalError("Target page missing from free-page chain");
+            }
+        }
+
+        guard->page_hdr->next_free_page_no = RM_NO_PAGE;
+    }
+
+    // 4. 原位置恢复记录
+    std::memcpy(
+        guard->get_slot(rid.slot_no),
+        buf,
+        file_hdr_.record_size
+    );
+
+    Bitmap::set(guard->bitmap, rid.slot_no);
+    ++guard->page_hdr->num_records;
+
+    // 5. 标记脏页，PageGuard 析构时自动 unpin
+    guard.mark_dirty();
 }
 
 /**

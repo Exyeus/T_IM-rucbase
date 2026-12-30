@@ -18,6 +18,7 @@
 #include "system/sm_meta.h"
 #include "common/context.h"
 #include "index/index_manager.h"
+#include "transaction/transaction.h"
 
 class DeleteExecutor : public AbstractExecutor {
 private:
@@ -48,6 +49,7 @@ public:
      * @note 同一 key 在普通索引中可能对应多条记录，只能删掉属于当前记录的那一条。
      */
     std::unique_ptr<RmRecord> next() override { 
+        auto* txn = context_ ? context_->transaction() : nullptr;
         for (const auto& rid: rids_) {
             auto rec = fh_->get_record(rid, context_);
 
@@ -58,6 +60,18 @@ public:
                 auto key = index.make_key(rec->data);
 
                 ih->delete_entry(key.data(), rid, context_? context_->transaction(): nullptr);
+            }
+
+            // Lab4：保存 DELETE 前的记录内容
+            if (txn != nullptr) {
+                txn->append_write_record(
+                    WriteRecord(
+                        WType::DELETE_TUPLE,
+                        tab_name_,
+                        rid,
+                        *rec
+                    )
+                );
             }
             fh_->delete_record(rid, context_);
         }

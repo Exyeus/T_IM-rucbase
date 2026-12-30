@@ -16,6 +16,7 @@
 #include "record/rm_file_handle.h"
 #include "system/sm_manager.h"
 #include "system/sm_meta.h"
+#include "transaction/transaction.h"
 
 /**
  * Update 可以理解为旧索引项的删除、新索引项的插入，以及原地更新 Record。
@@ -135,8 +136,24 @@ public:
                 // 
                 changes.push_back({ih, std::move(old_key), std::move(new_key)});
             }
-
+            // 在实际修改数据之前记录 Before Image，供事务 Abort 使用。
+            // 此时已完成列值校验及唯一索引冲突检查。
+            if (txn != nullptr) {
+                txn->append_write_record(
+                    WriteRecord(
+                        WType::UPDATE_TUPLE,
+                        tab_name_,
+                        rid,
+                        *old_rec
+                    )
+                );
+            }
             // 正式更新
+            // 如果此时申请行级 X 锁失败，可能已经修改了索引，导致表与索引不一致。
+            // 所以在正式接通并发控制时，我们还需要确保：
+            // 在读取旧记录和修改任何索引之前，就取得目标记录的 X 锁。
+            // 此外，基础版 abort() 只恢复表记录，不会自动恢复索引变化；
+            // 索引事务一致性属于后续需要补齐的路径。
             for (auto& change : changes) {
                 change.ih->delete_entry(change.old_key.data(), rid, txn);
                 change.ih->insert_entry(change.new_key.data(), rid, txn);

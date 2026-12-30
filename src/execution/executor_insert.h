@@ -21,6 +21,7 @@
 #include "record/rm_file_handle.h"
 #include "system/sm_manager.h"
 #include "system/sm_meta.h"
+#include "transaction/transaction.h"
 
 class InsertExecutor : public AbstractExecutor {
 private:
@@ -77,6 +78,17 @@ public:
                 ih->insert_entry(key.data(), rid_, context_->transaction());
                 inserted.emplace_back(ih, std::move(key));
             }
+
+            // 所有索引维护成功后，记录事务的 INSERT 操作。
+            // Undo INSERT 只需要表名和 RID，不需要保存整条记录。
+            if (context_ != nullptr) {
+                if (auto* txn = context_->transaction(); txn != nullptr) {
+                    txn->append_write_record(
+                        WriteRecord(WType::INSERT_TUPLE, tab_name_, rid_)
+                    );
+                }
+            } 
+            
         } catch (...) {
             for (auto it = inserted.rbegin(); it != inserted.rend(); ++it) {
                 it->first->delete_entry(it->second.data(), rid_, context_->transaction());
