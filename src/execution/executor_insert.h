@@ -22,6 +22,7 @@
 #include "system/sm_manager.h"
 #include "system/sm_meta.h"
 #include "transaction/transaction.h"
+#include "transaction/concurrency/lock_manager.h"
 
 class InsertExecutor : public AbstractExecutor {
 private:
@@ -64,12 +65,32 @@ public:
             memcpy(rec.data + col.offset, val.raw->data, col.len);
         }
 
+        // INSERT：先获取表级 X，防止新记录在加锁前暴露给其他事务
+        auto* txn = context_ ? context_->transaction() : nullptr;
+
+        if (txn != nullptr) {
+            if (context_->lock_manager() == nullptr) {
+                throw InternalError("Missing lock manager");
+            }
+
+            context_->lock_manager()->lock_exclusive_on_table(
+                txn, fh_->fd()
+            );
+        }
+
         rid_ = fh_->insert_record(rec.data, context_);
 
         // 逐个维护索引。唯一索引可能抛出 DuplicateKeyError，此时要撤销本条记录已经写入的
         // 全部内容：先删除前面索引中已插入的 (key, rid)，再删除记录，保证表和索引保持一致。
         std::vector<std::pair<BPlusTree*, std::vector<char>>> inserted;
         try {
+
+            // RID 已确定，现在可以登记行级 X 锁
+            if (txn != nullptr) {
+                context_->lock_manager()->lock_exclusive_on_record(
+                    txn, rid_, fh_->fd()
+                );
+            }
             for (auto& index : tab_.indexes) {
                 auto ih =
                     sm_manager_->indexes_.at(sm_manager_->get_index_manager()->make_index_name(tab_name_, index.cols))
@@ -88,6 +109,12 @@ public:
                     );
                 }
             } 
+
+            if (txn != nullptr) {
+                txn->append_write_record(
+                    WriteRecord(WType::INSERT_TUPLE, tab_name_, rid_)
+                );
+            }
             
         } catch (...) {
             for (auto it = inserted.rbegin(); it != inserted.rend(); ++it) {

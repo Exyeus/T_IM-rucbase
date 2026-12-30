@@ -282,6 +282,8 @@ bool LockManager::lock_exclusive_on_table(Transaction* txn, int tab_fd) {
         throw InternalError("Invalid transaction");
     }
 
+    std::scoped_lock guard{latch_};
+    
     const auto txn_id = txn->get_transaction_id();
 
     if (txn->get_state() == TransactionState::SHRINKING) {
